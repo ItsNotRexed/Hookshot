@@ -267,7 +267,9 @@ the network or with other programs:
   that release's files from this repository's Releases on `github.com` (the setup lists, the build parts, the Linux AppImage
   parts and the shared pipeline list). With **DLSS** ticked in the builder, NVIDIA's DLSS library comes from
   `github.com/NVIDIA/DLSS`; with **DLSS frame generation on RTX 20 and 30** ticked (Windows), dlssg_for_sm86 comes
-  from `github.com/sdli1995/dlssg_for_sm86`'s Releases. The game checks for a newer release on `api.github.com` at start; set
+  from `github.com/sdli1995/dlssg_for_sm86`'s Releases. In a game built with DLSS, **Graphics → Download DLSS runtimes** in
+  the Insert menu asks `api.github.com` for the newest release of `github.com/NVIDIA/DLSS` and downloads its DLSS and DLSS
+  Frame Generation runtimes, only when you press it. The game checks for a newer release on `api.github.com` at start; set
   `HOOKSHOT_NO_UPDATE_CHECK=1` to turn that off.
 - **Your Discord status, through the Discord app on this PC.** While Discord runs, the game shows "Playing Hookshot" with
   the time played. It does this the way every game does: through the Discord app's own local connection, a named pipe on
@@ -393,6 +395,7 @@ Camera, Mouse, Movement and Menu. The table lists those tabs' rows in that order
 | | Upscaler | Game's own, NVIDIA DLSS, NVIDIA DLAA (only in builds with NVIDIA's DLSS SDK, below; DLSS and DLAA on RTX GPUs), AMD FSR 3.1 (every build, on GPUs it runs on, below), AMD FSR 4, AMD FSR 4 Native AA (only in builds with FSR 4, below), Off (no upscaling) | Game's own |
 | | DLSS model | Transformer (K) (CNN (E) in its place on cards with less than 7 GB of video memory), Transformer 2 (M), Transformer 2 (L), NVIDIA default (shown where DLSS runs; used by DLSS and DLAA) | Transformer (K); CNN (E) under 7 GB |
 | | DLAA before the bloom | Off, On: where NVIDIA DLAA smooths the picture, after the game's bloom and tone map or before them (shown with NVIDIA DLSS or DLAA; changeable with the Upscaler on NVIDIA DLAA only; changes at once; `RX_VK_DLSS_PRE_BLOOM` over it for one run) | Off |
+| | Download DLSS runtimes | An action: downloads the newest DLSS and DLSS Frame Generation runtimes from NVIDIA's repository on GitHub, used after a restart (shown in builds with NVIDIA's DLSS SDK, on NVIDIA GPUs; below) | |
 | | Render resolution | Auto (the game's own dynamic resolution), 100%, 75%, 67%, 50% (each with its size). With DLSS, FSR 3.1 or FSR 4: Auto, Quality (67%), Balanced (58%), Performance (50%), Ultra Performance (33%). With DLAA or FSR 4 Native AA: Native. With Off: Auto, 100%, 75%, 67%, 50%, 33% | Auto |
 | | Sharpness | 0 to 100%, in steps of 10 | 0% |
 | | Frame generation | Off, Auto (it shows who makes its frames: FSR 3.1 FG or Built-in FG), 2x to 8x; with DLSS FG up to what NVIDIA's runtime makes on the GPU (6x on an RTX 50, 2x on an RTX 40) | Off |
@@ -1073,6 +1076,14 @@ license. Never share a game folder built with them, and do not post builds made 
   `$XDG_DATA_HOME/hookshot/ngx`
   (`~/.local/share/hookshot/ngx`), which the game also looks in, or into any other folder with an ASCII path and name
   that folder in `RX_VK_DLSS_DIR`.
+- **Newer runtimes, from the game:** NVIDIA updates DLSS's runtimes more often than Hookshot is built. In a game built
+  with DLSS, on an NVIDIA GPU, **Graphics → Download DLSS runtimes** in the Insert menu asks NVIDIA's repository on GitHub
+  for its newest release and, unless that one is already there, downloads its DLSS and DLSS Frame Generation runtimes
+  into `%LOCALAPPDATA%\Hookshot\ngx` (Linux: `$XDG_DATA_HOME/hookshot/ngx` or `~/.local/share/hookshot/ngx`). They are
+  NVIDIA's files under the license you accepted for the build, the release NVIDIA marks as its latest, with no hash of
+  Hookshot's: a file is kept only when its size is the one GitHub lists and, on Windows, when it is signed by NVIDIA
+  Corporation. It uses `curl` (Windows' own; on Linux, install `curl` if the menu says it could not start). The newest
+  runtime across the folders is used after a restart.
 - **Windows, DLSS Frame Generation on RTX 20 and 30 (optional, a third party's):** NVIDIA's frame generation runs on
   RTX 40 and newer. [dlssg_for_sm86](https://github.com/sdli1995/dlssg_for_sm86), a project that is neither Hookshot's
   nor NVIDIA's, makes it run on RTX 20 and 30 through NGX's D3D12 side. Its own code is MIT, but its release carries

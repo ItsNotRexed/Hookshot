@@ -50,6 +50,7 @@
 #include "oot_tp_places.h"   // (hookshot: the Travel page's places)
 #include "vk_screenshot.h"   // (hookshot: F12)
 #include "vk_dlss.h"
+#include "vk_dlss_get.h"   // (hookshot: Download DLSS runtimes)
 #include "vk_framegen.h"   // (Frame generation by: who makes the frames now, framegen_maker)
 #include "vk_bug_report.h"   // (the Gameplay tab's Bug report: what it writes, and how)
 #include "../../host/hos_wide_size.h"   // (the widescreen picture's size, as host/hos_main.c works it out)
@@ -1698,6 +1699,12 @@ Row rows[] = {
     {TAB_GRAPHICS, "DLAA before the bloom", &opts.dlss_pre_bloom, 0, 1, 1, tx_onoff,
      "Where NVIDIA DLAA smooths the picture: after the game's bloom and tone map, or before them. Changes at once.",
      hn_dlss_pre_bloom, false, true},
+    // (hookshot) NVIDIA's newest DLSS runtimes from github.com/NVIDIA/DLSS: vk_dlss_get.h. Shown in a build with DLSS on an
+    // NVIDIA GPU (dlss_get_row), its runtime found or not
+    {TAB_GRAPHICS, "Download DLSS runtimes", nullptr, 0, 0, 0, nullptr,
+     "Downloads the newest DLSS and DLSS Frame Generation runtimes from NVIDIA's repository on GitHub (github.com/NVIDIA/DLSS), "
+     "under the NVIDIA license accepted for this build, into Hookshot's folder for them. Nothing is sent. On Windows only "
+     "files signed by NVIDIA are kept. Used after a restart."},
     {TAB_GRAPHICS, "Render resolution", &opts.resolution, 0, ur::kValues - 1, 1, tx_resolution,
      "The share of the output the 3D is drawn at; the Upscaler fills in the rest.", hn_resolution},
     {TAB_GRAPHICS, "Sharpness", &opts.sharpness, 0, 100, 10, tx_percent,
@@ -2414,12 +2421,15 @@ bool intel_compiler_row() {
 }
 bool laptop_row() { return dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; }   // (Set up for a weak laptop)
 bool is_laptop_row(const Row& r) { return !r.value && r.tab == TAB_DEBUG && !strcmp(r.name, "Set up for a weak laptop"); }
+// (hookshot) Download DLSS runtimes (vk_dlss_get.h): the row and where it is shown (what its press says: dlss_get_finish)
+bool is_dlss_get_row(const Row& r) { return !r.value && r.tab == TAB_GRAPHICS && !strcmp(r.name, "Download DLSS runtimes"); }
+bool dlss_get_row() { return dlss_built() && dev.props.vendorID == 0x10DE; }
 bool row_shown(int i) {
     const int* v = rows[i].value;
     return ((rows[i].cheat < 0 && v != &opts.damage_taken) || cheats_on()) && (v != &opts.reflex || reflex_available()) &&
            (v != &opts.antilag || antilag_available()) && (v != &opts.intel_compiles || intel_compiler_row()) &&
            (v != &opts.intel_quick || intel_compiler_row()) &&
-           (!is_laptop_row(rows[i]) || laptop_row()) &&
+           (!is_laptop_row(rows[i]) || laptop_row()) && (!is_dlss_get_row(rows[i]) || dlss_get_row()) &&
            (v != &opts.dlss || ur::upscaler_shown(upscalers_available())) &&
            (v != &opts.dlss_model || ur::model_shown(dlss_why() == DLSS_OK)) &&
            (v != &opts.dlss_pre_bloom || ur::pre_bloom_shown(dlss_why() == DLSS_OK, upscaler())) &&
@@ -3187,6 +3197,26 @@ void share_finish() {
     menu_refresh = true;
 }
 bool is_share_row(const Row& r) { return !r.value && r.tab == TAB_DEBUG && !strcmp(r.name, "Save my pipeline list"); }
+dlss_get::Said dlss_get_now;   // (the last the worker said: the help box's line)
+constexpr const char* kDlssGetLongest = "Not downloaded: NVIDIA's release 310.10.100 has no runtimes for this system in the "
+    "folder they were in.";   // (measure_help: the help box's room)
+/// (menu_tick, each frame) the worker's line, and the outcome logged once it is in
+void dlss_get_finish() {
+    dlss_get::Said s;
+    if (!dlss_get::take(&s)) return;
+    if (s.outcome != dlss_get::kWorking) logf("menu: Download DLSS runtimes: %s", s.line.c_str());
+    dlss_get_now = std::move(s);
+    menu_refresh = true;
+}
+const char* dlss_get_cell() {
+    switch (dlss_get_now.outcome) {
+    case dlss_get::kWorking: return "Downloading";
+    case dlss_get::kUpToDate: return "Up to date";
+    case dlss_get::kDownloaded: return "Restart to use";
+    case dlss_get::kFailed: return "Not downloaded";
+    default: return "Download";
+    }
+}
 // (hookshot) Set up for a weak laptop (the Debug tab, integrated graphics: row_shown): Minimum's rows and mip trimming, then
 // lighter still. An i3-1115G4's UHD Graphics (2 cores, 4 threads, 16 GB shared) ran Kokiri Forest and the Deku Tree at 3-6 fps
 // with 120-200 ms of GPU time a frame on the game's own dynamic resolution, docked at 2048 x 1152
@@ -3982,6 +4012,10 @@ float measure_help(ui::Ctx& c, float width) {
         if (is_share_row(r))   // (Save my pipeline list's line after a save: the longest it can be, or the one shown when longer)
             hint = std::max(ui::para(c, c.f.body, 16 * c.s, ImVec2(), 0, kShareSaidLongest, width - 18 * c.s, false),
                             share_said.empty() ? 0.f : ui::para(c, c.f.body, 16 * c.s, ImVec2(), 0, share_said.c_str(), width - 18 * c.s, false));
+        if (is_dlss_get_row(r))   // (Download DLSS runtimes' line after a press: the longest it can be, or the one shown when longer)
+            hint = std::max(ui::para(c, c.f.body, 16 * c.s, ImVec2(), 0, kDlssGetLongest, width - 18 * c.s, false),
+                            dlss_get_now.line.empty() ? 0.f
+                                                      : ui::para(c, c.f.body, 16 * c.s, ImVec2(), 0, dlss_get_now.line.c_str(), width - 18 * c.s, false));
         if (&r == &rows[kBugReportRow])   // (the Bug report's line once saved, with the longest folder name it can have)
             hint = ui::para(c, c.f.body, 16 * c.s, ImVec2(), 0, bug_report_saved_text("bug-reports/2026-12-31_23-59-59-99").c_str(),
                             width - 18 * c.s, false);
@@ -4538,6 +4572,7 @@ void row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool selecte
             choice_cell(c, va, vb, !host || !host->mic_test ? "Unavailable" : opts.mic == 0 ? "Microphone Off" : mic_testing ? "Stop test" : "Start test", selected, false, false);
         else if (pending == &r) choice_cell(c, va, vb, "Press again to confirm", selected, false, false);
         else if (is_share_row(r)) choice_cell(c, va, vb, share_value.empty() ? "Save" : share_value, selected, false, false);   // (an action, not a page)
+        else if (is_dlss_get_row(r)) choice_cell(c, va, vb, dlss_get_cell(), selected, false, false);   // (hookshot: what the last press did)
         else if (&r == &rows[kBugReportRow]) choice_cell(c, va, vb, bug_report_cell(), selected, false, false);   // (how the last report went)
         else if (is_vibration_test_row(r)) choice_cell(c, va, vb, vibration_cell(), selected, false, false);   // (hookshot: what plays it)
         else {
@@ -4790,13 +4825,14 @@ void draw_options(ui::Ctx& c) {
     if ((is_nfc_tap(selr) || is_nfc_remove(selr)) && !nfc_said.empty()) hint = nfc_said.c_str();   // (what the press did)
     if (is_nfc_scan(selr)) hint = nfc_scan_says(-1);
     if (is_share_row(selr) && !share_said.empty()) hint = share_said.c_str();   // (what the last save did)
+    if (is_dlss_get_row(selr) && !dlss_get_now.line.empty()) hint = dlss_get_now.line.c_str();   // (hookshot: where the download is)
     if (&selr == &rows[kBugReportRow]) hint = bug_report_hint();   // (the Bug report: where it was saved, or why not)
     if (is_vibration_test_row(selr) && selr.hint) hint = selr.hint(0, -1);   // (hookshot: what plays the controller now)
     const std::string pending_line = (cur_tab == TAB_GRAPHICS || cur_tab == TAB_DEBUG) && restart_pending() ? restart_line(c, 16 * s, hx1 - hx0 - 66 * s) : "";
     static float help_tall = 0, help_tall_w = 0;
-    static std::string help_said;   // (Save my pipeline list's line as measured: measured again when it changes)
-    if (help_tall_w != hx1 - hx0 || help_said != share_said)
-        help_tall_w = hx1 - hx0, help_said = share_said, help_tall = measure_help(c, hx1 - hx0 - 48 * s);
+    static std::string help_said, help_said_dlss;   // (Save my pipeline list's and Download DLSS runtimes' lines as measured: measured again when one changes)
+    if (help_tall_w != hx1 - hx0 || help_said != share_said || help_said_dlss != dlss_get_now.line)
+        help_tall_w = hx1 - hx0, help_said = share_said, help_said_dlss = dlss_get_now.line, help_tall = measure_help(c, hx1 - hx0 - 48 * s);
     // (a row that opens a page (Motion, Controls, Open debug tools): A or Enter opens it; Restart and Quit: A or Enter twice)
     const bool confirms = &selr == &rows[kRestartRow] || &selr == &rows[kQuitRow];
     ui::Prompt prompt_list[7] = {{ui::kUpDown, "Choose"}};
@@ -4823,7 +4859,7 @@ void draw_options(ui::Ctx& c) {
             if (const char* says = cheat_confirm(selr.cheat)) prompt_list[prompts_n++] = {ui::kConfirm, says};
             prompt_list[prompts_n++] = {ui::kCompact, "Compact", compact_key_name};
         } else {
-            prompt_list[prompts_n++] = {ui::kConfirm, is_nfc_tap(selr) ? "Tap" : is_nfc_remove(selr) ? "Remove" : is_nfc_scan(selr) ? "Scan" : confirms ? (pending == &selr ? "Confirm" : selr.name) : &selr == &rows[kBugReportRow] || is_share_row(selr) ? "Save" : is_vibration_test_row(selr) ? "Test" : "Open"};
+            prompt_list[prompts_n++] = {ui::kConfirm, is_nfc_tap(selr) ? "Tap" : is_nfc_remove(selr) ? "Remove" : is_nfc_scan(selr) ? "Scan" : confirms ? (pending == &selr ? "Confirm" : selr.name) : is_dlss_get_row(selr) ? "Download" : &selr == &rows[kBugReportRow] || is_share_row(selr) ? "Save" : is_vibration_test_row(selr) ? "Test" : "Open"};
         }
         if (cur_tab == TAB_MOTION || cur_tab == TAB_FPS_DEV) prompt_list[prompts_n++] = {ui::kBack, "Back"};   // (Esc: to Controls, or Gameplay)
         else {
@@ -4948,7 +4984,7 @@ void draw_tune_bar(ui::Ctx& c) {
     if (r.cheat >= 0 && cheat_confirm(r.cheat)) {
         tune_prompts[1] = {ui::kConfirm, cheat_confirm(r.cheat)};
     } else if (!r.value && r.cheat < 0) {
-        tune_prompts[1] = {ui::kConfirm, confirms ? (pending == &r ? "Confirm" : r.name) : &r == &rows[kBugReportRow] || is_share_row(r) ? "Save" : is_vibration_test_row(r) ? "Test" : "Open"};
+        tune_prompts[1] = {ui::kConfirm, confirms ? (pending == &r ? "Confirm" : r.name) : is_dlss_get_row(r) ? "Download" : &r == &rows[kBugReportRow] || is_share_row(r) ? "Save" : is_vibration_test_row(r) ? "Test" : "Open"};
     }
     const float pw = ui::prompts(c, ImVec2(0, 0), tune_prompts, 4, false);
     const float px0 = bx0 + (bw - pw) * 0.5f;
@@ -7054,6 +7090,7 @@ void mic_test_tick(bool focused) {
 void menu_tick() {
     std::lock_guard lk(menu_mu);   // (the control bridge's settings: menu_setting_set)
     share_finish();   // (Save my pipeline list's worker, done)
+    dlss_get_finish();   // (hookshot: Download DLSS runtimes' worker, its line)
     fullscreen_tick();
     game_lang_tick();
     outputs_follow_screen();
@@ -7669,6 +7706,7 @@ void menu_tick() {
                 press[7] = false, changed = true;
             }
             else if (press[7] && is_share_row(r)) share_pipeline_list(), press[7] = false, changed = true;
+            else if (press[7] && is_dlss_get_row(r)) dlss_get::start(), press[7] = false, changed = true;   // (hookshot)
             else if (press[7] && is_laptop_row(r)) weak_laptop_apply(), press[7] = false, changed = true;
             else if (press[7] && &r == &rows[kBugReportRow]) bug_report_save(), press[7] = false, changed = true;
             else if (const FieldRow* f = press[7] ? field_row(r) : nullptr) edit_start(*f->field, f->apply), changed = true;   // (hookshot)

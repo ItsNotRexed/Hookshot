@@ -56,6 +56,7 @@ bool reflex_available() { return false; }
 bool antilag_available() { return false; }
 bool intel_compiler_row() { return false; }   // (not Intel graphics on Windows: the Developer section's rows as before)
 bool laptop_row() { return false; }   // (a dedicated card: no Set up for a weak laptop button)
+bool dlss_get_row() { return false; }   // (a build without DLSS: no Download DLSS runtimes row)
 int upscalers_available() { return 1; }
 constexpr int DLSS_OK = 0;
 int dlss_why() { return 1; }
@@ -66,7 +67,7 @@ bool model_shown(bool available) { return available; }
 bool pre_bloom_shown(bool dlss_ok, int upscaler) { return dlss_ok && (upscaler == 1 || upscaler == 2); }
 }
 '''
-    for name in ("bool cheats_on(", "bool is_laptop_row(", "bool row_shown(", "int tab_row_count(", "int tab_row_to_global(",
+    for name in ("bool cheats_on(", "bool is_laptop_row(", "bool is_dlss_get_row(", "bool row_shown(", "int tab_row_count(", "int tab_row_to_global(",
                  "int menu_damage_taken("):
         source += block(menu, name) + '\n'
     source += re.search(r"std::atomic<bool> transition_autosave_enabled\{[^}]+\};", menu).group() + '\n'
