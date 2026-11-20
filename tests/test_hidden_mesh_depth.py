@@ -283,14 +283,25 @@ def main():
     if "TLS_OBJECT(hidden_meshes" in draw_cpp or "thread_local" in rule:
         raise SystemExit("vk_draw.cpp: the hidden-mesh table is one a thread: the game submits from several threads, and a "
                          "mesh's depth and colour from two of them would make it look hidden")
+    # (the parallel replay's workers draw a command buffer's segments at once: the one table is counted under its own lock,
+    # taken before the table is read or made)
+    lock = rule.find("std::lock_guard lk(hidden_meshes_mu);")
+    if lock < 0 or "std::mutex hidden_meshes_mu;" not in draw_cpp:
+        raise SystemExit("vk_draw.cpp hidden_depth_draw(): the table has no lock of its own: the parallel replay's workers "
+                         "would count draws into it at once")
+    if not (0 <= rule.find("t.active()") and lock < rule.find("t.active()") and lock < rule.find("new HiddenMeshes()")):
+        raise SystemExit("vk_draw.cpp hidden_depth_draw(): the table is read or made before hidden_meshes_mu is taken")
 
-    # (its switches: the rule on unless RX_VK_DLSS_FADED=0, the detailed log only with RX_VK_DLSS_FADED_LOG=1, and nothing
-    # at all with the parallel replay, whose workers draw at once)
+    # (its switches: the rule on unless RX_VK_DLSS_FADED=0, the detailed log only with RX_VK_DLSS_FADED_LOG=1; the parallel
+    # replay keeps it, under the table's lock)
     mode = block(temporal, "int temporal_hidden_mesh_mode() {")
     for need in ('env_switch("RX_VK_DLSS_FADED") != 0', 'env_switch("RX_VK_DLSS_FADED_LOG") == 1',
-                 'env_switch("RX_VK_PARALLEL") >= 2', "return parallel ? 0 :"):
+                 "return (rule ? 1 : 0) | (detail ? 2 : 0);"):
         if need not in mode:
             raise SystemExit("vk_temporal.cpp temporal_hidden_mesh_mode(): lost " + need)
+    if 'env_switch("RX_VK_PARALLEL")' in mode or "par_threads()" in mode:
+        raise SystemExit("vk_temporal.cpp temporal_hidden_mesh_mode(): the parallel replay turns the rule off: with it on, "
+                         "the camera inside Link leaves his invisible body in the upscaler's depth (#1370)")
     for name, kind in (("RX_VK_DLSS_FADED", "kill"), ("RX_VK_DLSS_FADED_LOG", "diag")):
         if "SW(%s, %s, bool, " % (name, kind) not in table:
             raise SystemExit("switches.def: no %s row of kind %s" % (name, kind))

@@ -9104,7 +9104,10 @@ static void skin_check(const NvnState& s, const Program& p, const DrawArgs& d, c
 // is behind the body, effects made from the depth no longer see the hidden body.
 // One table for every drawing thread: the game submits from several threads, the replay draws one submission at a time
 // (vk_replay.cpp replay_mu), and a mesh's depth and colour can come from two of them. With the parallel replay
-// (RX_VK_PARALLEL=2 and more) the workers draw at once, and nothing here runs (temporal_hidden_mesh_mode).
+// (RX_VK_PARALLEL=2 and more) a command buffer's segments are drawn on several threads at once, so the table has its own
+// lock (hidden_meshes_mu). The order the workers count a frame's draws in changes no answer: whether a mesh is hidden is
+// decided from the frames before this one (hidden_mesh.h place), and replay_handle waits for every segment of a command
+// buffer before the replay thread goes on, so the draws of two frames are never counted together.
 // RX_VK_DLSS_FADED=0: nothing left out; RX_VK_DLSS_FADED_LOG=1: the detailed lines (temporal_hidden_mesh_mode). From the
 // patch magicbeanenjoyerguyperson posted, who found the cause.
 namespace {
@@ -9119,7 +9122,8 @@ struct HiddenMeshes {
 };
 constexpr int kHiddenStretches = 300;
 constexpr uint64_t kHiddenStretch = 600;
-HiddenMeshes* hidden_meshes_one = nullptr;   // (made at the first skinned draw; under replay_mu, as every draw)
+std::atomic<HiddenMeshes*> hidden_meshes_one{nullptr};   // (made at the first skinned draw, under hidden_meshes_mu)
+std::mutex hidden_meshes_mu;   // (the table and its log counts: the parallel replay's workers draw at once)
 } // namespace
 
 /// A frame is over: its stretch line when one is due, and with the detailed lines on (mode's bit 1) the counts of the first
@@ -9179,10 +9183,14 @@ static void hidden_meshes_log(HiddenMeshes& h, const hidden_mesh::Summary& s, in
 static bool hidden_depth_draw(const Program& p, const NvnState& s, const DrawArgs& d, const Targets& at, bool skinned) {
     static const int mode = temporal_hidden_mesh_mode();   // (bit 0: leave out; bit 1: the detailed lines; 0: nothing runs)
     if (!mode) return false;
-    // (no mesh followed in this frame or the one before: nothing to look up; always so without an upscaler)
-    if (!skinned && (!hidden_meshes_one || !hidden_meshes_one->t.active())) return false;
-    if (!hidden_meshes_one) hidden_meshes_one = new HiddenMeshes();   // (kept for the run)
-    HiddenMeshes& h = *hidden_meshes_one;
+    // (no table yet, a skinned draw makes it: always so without an upscaler)
+    if (!skinned && !hidden_meshes_one.load(std::memory_order_acquire)) return false;
+    std::lock_guard lk(hidden_meshes_mu);
+    HiddenMeshes* one = hidden_meshes_one.load(std::memory_order_relaxed);
+    // (no mesh followed in this frame or the one before: nothing to look up)
+    if (!skinned && !one->t.active()) return false;
+    if (!one) hidden_meshes_one.store(one = new HiddenMeshes(), std::memory_order_release);   // (kept for the run)
+    HiddenMeshes& h = *one;
     const uint64_t frame = texture_frame_no();
     if (h.t.now.frame != frame) hidden_meshes_log(h, h.t.begin(frame), mode);
     hidden_mesh::Draw x;
