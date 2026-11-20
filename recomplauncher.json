@@ -70,6 +70,23 @@
           "name": "Intel Simplified Software License",
           "url": "https://github.com/intel/xess/blob/de0fb9c1c510661c571164e1418ceca8101dab69/LICENSE.txt"
         }
+      },
+      {
+        "id": "dlssg_sm86",
+        "label": "DLSS frame generation on RTX 20 and 30 (dlssg_for_sm86)",
+        "note": "Downloads dlssg_for_sm86, a third party's project, so DLSS frame generation runs on RTX 20 and 30 cards. Needs NVIDIA DLSS ticked too. It carries NVIDIA's files: never share the game folder.",
+        "gpu": "nvidia",
+        "os": [
+          "windows"
+        ],
+        "args": [
+          "--fetch-dlssg-sm86",
+          "--accept-dlssg-sm86-notice"
+        ],
+        "license": {
+          "name": "dlssg_for_sm86's notices (MIT code, NVIDIA's runtime in binary form)",
+          "url": "https://github.com/sdli1995/dlssg_for_sm86"
+        }
       }
     ]
   },

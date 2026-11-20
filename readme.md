@@ -266,7 +266,8 @@ the network or with other programs:
 - **Downloads from GitHub only.** The builder and the updater ask `api.github.com` which release is the latest, and download
   that release's files from this repository's Releases on `github.com` (the setup lists, the build parts, the Linux AppImage
   parts and the shared pipeline list). With **DLSS** ticked in the builder, NVIDIA's DLSS library comes from
-  `github.com/NVIDIA/DLSS`. The game checks for a newer release on `api.github.com` at start; set
+  `github.com/NVIDIA/DLSS`; with **DLSS frame generation on RTX 20 and 30** ticked (Windows), dlssg_for_sm86 comes
+  from `github.com/sdli1995/dlssg_for_sm86`'s Releases. The game checks for a newer release on `api.github.com` at start; set
   `HOOKSHOT_NO_UPDATE_CHECK=1` to turn that off.
 - **Your Discord status, through the Discord app on this PC.** While Discord runs, the game shows "Playing Hookshot" with
   the time played. It does this the way every game does: through the Discord app's own local connection, a named pipe on
@@ -1071,6 +1072,15 @@ license. Never share a game folder built with them, and do not post builds made 
   `$XDG_DATA_HOME/hookshot/ngx`
   (`~/.local/share/hookshot/ngx`), which the game also looks in, or into any other folder with an ASCII path and name
   that folder in `RX_VK_DLSS_DIR`.
+- **Windows, DLSS Frame Generation on RTX 20 and 30 (optional, a third party's):** NVIDIA's frame generation runs on
+  RTX 40 and newer. [dlssg_for_sm86](https://github.com/sdli1995/dlssg_for_sm86), a project that is neither Hookshot's
+  nor NVIDIA's, makes it run on RTX 20 and 30 through NGX's D3D12 side. Its own code is MIT, but its release carries
+  NVIDIA's frame generation runtime and kernels made from NVIDIA's, in binary form. Hookshot never includes it: build
+  with `--fetch-dlssg-sm86 --accept-dlssg-sm86-notice` (with NVIDIA DLSS too), or tick it in the Builder, and the build
+  downloads the project's newest release from GitHub, checks it against the SHA-256 GitHub gives for it, and puts
+  `winmm.dll`, `dlssg_sm86.ini` and the `dlssg_sm86` folder beside the game (`scripts/dlssg_sm86.py` does the same by
+  itself). Off by default. An update keeps a folder that has it on the newest release, `--no-dlssg-sm86` takes it out,
+  and your own `dlssg_sm86.ini` settings stay. Never share a game folder with it.
 
 The **DLSS model** row chooses DLSS's network, by NVIDIA's preset letter, for every mode: **Transformer (K)**, the
 transformer model and the one tested most here (the default; on a card with less than 7 GB of video memory **CNN (E)**

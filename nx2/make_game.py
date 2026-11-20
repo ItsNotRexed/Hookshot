@@ -2497,6 +2497,63 @@ def fetch_xess_runtime(a):
              "--fetch-xess-runtime and put Intel's libxess.dll beside the game yourself (the readme)." % e)
 
 
+def sm86_script():
+    """scripts/dlssg_sm86.py as a module: the third-party dlssg_for_sm86, DLSS Frame Generation on RTX 20 and 30"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("dlssg_sm86", os.path.join(ROOT, "scripts", "dlssg_sm86.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def sm86_wanted(a, out):
+    """dlssg_for_sm86 in this game folder (Windows): --fetch-dlssg-sm86, or --update of a folder it was put in (its notice
+    accepted then), unless --no-dlssg-sm86"""
+    if LINUX or getattr(a, "no_dlssg_sm86", False):
+        return False
+    return bool(getattr(a, "fetch_dlssg_sm86", False)) or bool(a.update and sm86_script().installed(out))
+
+
+def fetch_sm86(a, out):
+    """(dlssg_for_sm86) its newest release's zip into work/dlssg-sm86 before the build, checked against the SHA-256 GitHub
+    gives for it. Returns (tag, zip, SHA-256) for place_sm86 after the build. A fresh tick needs its notice accepted
+    (--accept-dlssg-sm86-notice); an --update of a folder that has it follows its newest release"""
+    sm86 = sm86_script()
+    if not getattr(a, "accept_dlssg_sm86_notice", False) and not (a.update and sm86.installed(out)):
+        fail("dlssg_for_sm86 needs its notice accepted first (--accept-dlssg-sm86-notice).")
+    print(sm86.NOTICE, flush=True)
+    try:
+        tag, name, link, digest = sm86.release()
+        print("dlssg_for_sm86: release %s (%s)" % (tag, link), flush=True)
+        return tag, sm86.download(link, name, digest, os.path.join(ROOT, "work", "dlssg-sm86")), digest
+    except (OSError, ValueError, KeyError) as e:
+        fail("dlssg_for_sm86 could not be downloaded (%s). Check the connection and build again, or untick it." % e)
+
+
+def place_sm86(a, out, got):
+    """(dlssg_for_sm86) the release fetched before the build into the game folder, beside the exe; --no-dlssg-sm86 takes
+    out what an earlier build put there. Only with NVIDIA DLSS built in: the D3D12 route it serves is DLSS's"""
+    sm86 = sm86_script()
+    if getattr(a, "no_dlssg_sm86", False):
+        if sm86.remove(out):
+            print("dlssg_for_sm86: taken out of %s" % out, flush=True)
+        return
+    if not got:
+        return
+    if not ngx_built():
+        print("dlssg_for_sm86: not put in %s: it serves DLSS Frame Generation, and this build has no NVIDIA DLSS (tick it "
+              "too)" % out, flush=True)
+        return
+    import zipfile
+    tag, zip_path, digest = got
+    try:
+        sm86.install(zip_path, out, tag, digest)
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as e:
+        fail("dlssg_for_sm86 %s could not be put in the game folder (%s)." % (tag, e))
+    print("dlssg_for_sm86: release %s in %s (winmm.dll, dlssg_sm86.ini, dlssg_sm86\\; not Hookshot's: never share this "
+          "game folder)" % (tag, out), flush=True)
+
+
 def place_xess_runtime(out):
     """(Intel XeSS, --fetch-xess-runtime) Intel's library into the game folder, where gpu/vk/vk_xess.cpp looks. Returns the
     folder, or None when nothing was fetched or the player's own libxess.dll is there (left alone)"""
@@ -2651,6 +2708,13 @@ def parse_args():
                    help="(Windows) download Intel's XeSS library (scripts/xess_sdk.py) and put it in the game folder")
     p.add_argument("--accept-intel-license", action="store_true",
                    help="Intel's XeSS SDK license, accepted (with --fetch-xess-runtime)")
+    # (dlssg_for_sm86, a third party's, off unless asked: DLSS Frame Generation on RTX 20 and 30. scripts/dlssg_sm86.py)
+    p.add_argument("--fetch-dlssg-sm86", action="store_true",
+                   help="(Windows, with NVIDIA DLSS) download dlssg_for_sm86's newest release and put it beside the game")
+    p.add_argument("--accept-dlssg-sm86-notice", action="store_true",
+                   help="dlssg_for_sm86's notice, accepted (with --fetch-dlssg-sm86)")
+    p.add_argument("--no-dlssg-sm86", action="store_true",
+                   help="take dlssg_for_sm86 out of the game folder (with --update: a folder that has it keeps it otherwise)")
     a = p.parse_args()
     if a.prepare:   # (first: a bad --game below is said as RecompLauncher's "error" line)
         global PREPARE
@@ -2918,6 +2982,10 @@ def main(a=None):
         fetch_xess_runtime(a)
     elif getattr(a, "fetch_xess_runtime", False):
         print("--fetch-xess-runtime: Intel publishes no XeSS library for Linux, so a Linux build has no XeSS", flush=True)
+    # (dlssg_for_sm86, Windows: downloaded now, so a failed download stops the build before it starts; put in after it)
+    sm86_got = fetch_sm86(a, out) if sm86_wanted(a, out) else None
+    if getattr(a, "fetch_dlssg_sm86", False) and LINUX:
+        print("--fetch-dlssg-sm86: dlssg_for_sm86 serves NGX's D3D12 side, Windows only: a Linux build has none", flush=True)
     exefs = os.path.join(work, "exefs")
     romfs = os.path.join(out, "romfs")
 
@@ -3338,6 +3406,8 @@ def main(a=None):
         place_fsr_runtime(out)
     if getattr(a, "fetch_xess_runtime", False):
         place_xess_runtime(out)
+    if not LINUX:
+        place_sm86(a, out, sm86_got)
     PHASES.part("swap and runtimes")
     # every shader of the game, for its first start to translate (gpu/vk/vk_shader.cpp seed_open). Without it the game still runs, compiling them
     # as it meets them: not worth stopping a finished build for
