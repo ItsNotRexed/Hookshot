@@ -50,6 +50,7 @@
 #include <cfloat>
 #include <deque>
 #include "dlss_math.h"
+#include "vk_dlssg_d3d12.h"   // (DLSS-G through NGX's D3D12 side, where its Vulkan side says no: Windows)
 #endif
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
@@ -620,6 +621,8 @@ struct Fg {
     int create_failures = 0;
     int refusals = 0;                 // (sets NGX refused in a row: kFgRefusalsOff of them give frame generation up)
     bool closed = false;
+    // (hookshot) its frames made through NGX's D3D12 side (vk_dlssg_d3d12.h): the Vulkan feature is never made then
+    bool d3d12 = false;
     // (read without mu, each present: a feature held (dlss_fg_idle), and NGX's answer a no or its feature given up after
     // three failed creations or kFgRefusalsOff refused sets in a row (dlss_fg_runs))
     std::atomic<bool> held{false}, start_failed{false};
@@ -718,6 +721,37 @@ bool fg_start(Fg& g) {
         return false;
     }
     State& s = st();
+#ifdef _WIN32
+    // (hookshot) NGX's D3D12 frame generation for this Vulkan renderer, where it is asked for (a dlssg_sm86.ini beside the game,
+    // or RX_VK_DLSS_FG_D3D12=1): an RTX 30, whose NGX serves DLSS-G on D3D12 alone through that proxy. Tried before the Vulkan
+    // answer, which the proxy may turn into a yes its Vulkan feature then refuses
+    if (const fs::path game = game_dir(); !game.empty() && dlssg12::wanted(game.native())) {
+        const std::vector<fs::path> dirs = runtime_dirs(game);
+        std::vector<std::wstring> wdirs;
+        for (const auto& d : dirs) wdirs.push_back(wide(d));
+        std::vector<const wchar_t*> paths;
+        for (const auto& d : wdirs) paths.push_back(d.c_str());
+        const std::wstring wdata = wide(game / "ngx");
+        NVSDK_NGX_FeatureCommonInfo info{};
+        info.PathListInfo.Path = paths.data();
+        info.PathListInfo.Length = (unsigned)paths.size();
+        unsigned d3d12_most = 1;
+        std::string why;
+        if (dlssg12::start(kProjectId, wdata.c_str(), &info, d3d12_most, why)) {
+            g.d3d12 = true;
+            g.most = d3d12_most;
+            if (const char* cap = getenv("RX_VK_DLSS_FG_MOST"); cap && atoi(cap) >= 1 && (unsigned)atoi(cap) < g.most)
+                g.most = (unsigned)atoi(cap);
+            logf("vk: DLSS Frame Gen (NGX): available through NGX's D3D12 side, up to %u made frames between two of the game's",
+                 g.most);
+            g.ok = true;
+            g.most_known = g.most;
+            g.start_failed = false;
+            return true;
+        }
+        logf("vk: DLSS Frame Gen (NGX): the D3D12 route: %s; the Vulkan answer next", why.c_str());
+    }
+#endif
     int available = 0, needs_driver = 0, init = 0;
     unsigned major = 0, minor = 0, most = 0;
     NVSDK_NGX_Parameter_GetI(s.caps, NVSDK_NGX_Parameter_FrameGeneration_Available, &available);
@@ -790,7 +824,8 @@ bool fg_image(VkCommandBuffer cmd, FgImage& im, VkFormat format, uint32_t w, uin
     ci.extent = {w, h, 1};
     ci.mipLevels = ci.arrayLayers = 1;
     ci.samples = VK_SAMPLE_COUNT_1_BIT;
-    ci.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    // (TRANSFER_SRC: copied into the D3D12 route's shared images, vk_dlssg_d3d12.cpp)
+    ci.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     if (!create_image(ci, im.image, im.alloc)) return im = {}, false;
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image = im.image;
@@ -831,14 +866,25 @@ void fg_put(float out[4][4], const float* m) {
         for (int c = 0; c < 4; c++) out[r][c] = m[c * 4 + r];
 }
 
+/// Whether a feature is held: the Vulkan one, or the D3D12 route's
+bool fg_holds_feature(const Fg& g) {
+#ifdef _WIN32
+    if (g.d3d12) return dlssg12::held();
+#endif
+    return g.feature != nullptr;
+}
+
 /// The feature let go: the queue idle first (it may be in a set the display thread has not shown yet)
 void fg_release(Fg& g) {
-    if (!g.feature) return;
+    if (!fg_holds_feature(g)) return;
     {
         std::lock_guard qk(dev.present_mu);
         device_wait_idle_locked();
     }
-    NVSDK_NGX_VULKAN_ReleaseFeature(g.feature);
+#ifdef _WIN32
+    if (g.d3d12) dlssg12::release();
+#endif
+    if (g.feature) NVSDK_NGX_VULKAN_ReleaseFeature(g.feature);
     g.feature = nullptr;
     g.held = false;
     g.fw = g.fh = 0;
@@ -919,6 +965,10 @@ int dlss_fg_most() {
 
 void dlss_fg_device_extensions(std::vector<const char*>& want, const std::vector<VkExtensionProperties>& all) {
     if (!fg_possible() || !dev.instance || !dev.physical) return;   // (whenever it may run: the row then needs no restart)
+#ifdef _WIN32
+    // (hookshot) the D3D12 route's shared images and fence (vk_dlssg_d3d12.h), where it is asked for
+    if (const fs::path game = game_dir(); !game.empty() && dlssg12::wanted(game.native())) dlssg12::device_extensions(want, all);
+#endif
     // (only on a device DLSS may run on: without NVIDIA's NVX extensions (dlss_device_extensions' check) NGX is not asked, so
     // an AMD or Intel GPU's device is made as without DLSS-G)
     for (const char* name : {VK_NVX_BINARY_IMPORT_EXTENSION_NAME, VK_NVX_IMAGE_VIEW_HANDLE_EXTENSION_NAME}) {
@@ -1034,7 +1084,7 @@ int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, u
     std::lock_guard lk(g.mu);
     if (g.closed) return 0;
     if (!fg_asked()) {   // (turned off in the menu: its feature let go, its memory back)
-        if (g.feature) fg_release(g), logf("vk: DLSS Frame Gen (NGX): off (Frame generation by): its feature let go");
+        if (fg_holds_feature(g)) fg_release(g), logf("vk: DLSS Frame Gen (NGX): off (Frame generation by): its feature let go");
         return 0;
     }
     if (++g.presents % 600 == 0) {
@@ -1050,7 +1100,7 @@ int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, u
     if (!fg_start(g) || count < 1) return skip(dlss_why() != DLSS_OK ? FG_SKIP_DEVICE : FG_SKIP_START);
     if (g.refusals >= kFgRefusalsOff) {   // (given up: dlss_fg_runs says no from here)
         // (the refused sets' feature and its memory, let go once: vk_framegen.cpp still calls at 2x and up)
-        if (g.feature) fg_release(g);
+        if (fg_holds_feature(g)) fg_release(g);
         return g.refused++, skip(FG_SKIP_REFUSED);
     }
     if (!blend) return g.not_blended++, 0;
@@ -1072,7 +1122,7 @@ int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, u
     if (g.inputs == g.used || !g.rw) return g.no_inputs++, skip(FG_SKIP_INPUTS);
     g.used = g.inputs;
     if (g.feature && (g.fw != w || g.fh != h)) fg_release(g);
-    if (!g.feature) {
+    if (!g.feature && !g.d3d12) {
         if (g.create_failures >= 3) return g.refused++, skip(FG_SKIP_REFUSED);
         NVSDK_NGX_DLSSG_Create_Params cp{};
         cp.Width = w, cp.Height = h;
@@ -1146,6 +1196,33 @@ int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, u
     o.motionVectorsDilated = false;
     o.menuDetectionEnabled = false;
     o.multiFrameCount = (unsigned)count;
+#ifdef _WIN32
+    if (g.d3d12) {   // (hookshot) the set made on NGX's D3D12 side (vk_dlssg_d3d12.h), sent once this recording is submitted
+        std::string why;
+        // (a new feature resets the history itself: frames() sets o.reset)
+        const int n = dlssg12::frames(cmd, {color, w, h, g.depth.image, g.motion.image, g.rw, g.rh}, count, out, o, sequence, why);
+        if (n != count) {
+            static int told = 0;
+            if (told++ < 8) logf("vk: DLSS Frame Gen (D3D12): %s", why.c_str());
+            g.last_sequence = 0;
+            g.held = dlssg12::held();   // (a failed resize lets its images and feature go)
+            if (++g.refusals == kFgRefusalsOff) {
+                g.start_failed = true;
+                logf("vk: DLSS Frame Gen (D3D12): %d sets in a row refused: off, the renderer's own makes the frames", kFgRefusalsOff);
+            }
+            return g.refused++, skip(FG_SKIP_REFUSED);
+        }
+        g.fw = w, g.fh = h;
+        g.held = true;
+        g.refusals = 0;
+        g.inputs_reset = false;
+        g.last_sequence = sequence;
+        g.made++;
+        g.sets_made++;
+        skip(FG_SKIP_NONE);
+        return count;
+    }
+#endif
     NVSDK_NGX_VK_DLSSG_Eval_Params ep{};
     ep.pBackbuffer = &back, ep.pDepth = &depth, ep.pMVecs = &mvecs;
     NVSDK_NGX_Parameter_SetULL(g.params, NVSDK_NGX_DLSSG_Parameter_BackbufferFrameID, sequence);
@@ -1205,7 +1282,16 @@ void dlss_fg_idle() {
     Fg& g = fgs();
     if (!g.held.load(std::memory_order_relaxed)) return;
     std::lock_guard lk(g.mu);
-    if (g.feature) fg_release(g), logf("vk: DLSS Frame Gen (NGX): frame generation Off or Auto: its feature let go");
+    if (fg_holds_feature(g)) fg_release(g), logf("vk: DLSS Frame Gen (NGX): frame generation Off or Auto: its feature let go");
+}
+
+void dlss_fg_submitted() {
+#ifdef _WIN32
+    if (!dlssg12::pending()) return;   // (no set recorded: nothing to send, on both routes)
+    Fg& g = fgs();
+    std::lock_guard lk(g.mu);
+    if (g.d3d12 && !g.closed) dlssg12::submitted();
+#endif
 }
 
 void dlss_fg_close() {
@@ -1216,7 +1302,7 @@ void dlss_fg_close() {
     std::lock_guard lk(g.mu);
     if (g.closed) return;
     g.closed = true;
-    if (!g.feature && !g.params) return;
+    if (!g.feature && !g.params && !g.d3d12) return;
     // (the swapchain's lock for the queue's idle, waited for a while: a present stuck at the exit leaves NGX to the process's
     // end rather than hanging the exit, as PR 1944's Streamline shutdown found)
     const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
@@ -1237,6 +1323,9 @@ void dlss_fg_close() {
         return;
     }
     device_wait_idle_locked();
+#ifdef _WIN32
+    if (g.d3d12) dlssg12::close();   // (its own queue idle, under the swapchain's lock taken here: it takes none)
+#endif
     if (g.feature) NVSDK_NGX_VULKAN_ReleaseFeature(g.feature), g.feature = nullptr;
     if (g.params) NVSDK_NGX_VULKAN_DestroyParameters(g.params), g.params = nullptr;
     logf("vk: DLSS Frame Gen (NGX): let go for the exit");
@@ -1269,6 +1358,7 @@ int dlss_fg_frames(VkCommandBuffer, VkImage, VkImageView, uint32_t, uint32_t, in
     return 0;
 }
 void dlss_fg_idle() {}
+void dlss_fg_submitted() {}
 void dlss_fg_close() {}
 
 #endif

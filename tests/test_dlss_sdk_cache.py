@@ -26,7 +26,7 @@ def main():
     functions = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in wanted]
     def assigned(n, names):
         return isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in names for t in n.targets)
-    inputs = [n for n in ast.walk(tree) if assigned(n, ("HEADER_EXTS", "_HEADER_DIGESTS", "DEPFILE_JOBS", "ngx_flags", "ngx_deps",
+    inputs = [n for n in ast.walk(tree) if assigned(n, ("HEADER_EXTS", "_HEADER_DIGESTS", "DEPFILE_JOBS", "NGX_SOURCES", "ngx_flags", "ngx_deps",
                                                          "vdeps_roots", "vdeps"))]
     loops = [n for n in ast.walk(tree) if isinstance(n, ast.For) and isinstance(n.target, ast.Name) and n.target.id == "src"
              and isinstance(n.iter, ast.Call) and isinstance(n.iter.func, ast.Name) and n.iter.func.id == "vk_sources"]
@@ -50,11 +50,14 @@ def main():
                        "int main() { return SDK_VALUE; }\n", encoding="utf-8")
         other = vk / "vk_other.cpp"
         other.write_text("// unrelated backend source\n", encoding="utf-8")
+        # (hookshot: the D3D12 route of DLSS-G includes NVIDIA's headers too, so it is keyed by them as vk_dlss.cpp is)
+        d3d12 = vk / "vk_dlssg_d3d12.cpp"
+        d3d12.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
         def jobs(sdk_path=sdk):
             ns = dict(os=os, re=re, hashlib=hashlib, kit=SimpleNamespace(ROOT=str(root)), NGX_SDK=str(sdk_path) if sdk_path else "",
                       vk=str(vk), GPU=str(root / "gpu"), vk_jobs=[], cxx=a.cxx, obj_dir=str(root / "obj"),
                       vflags=["-std=c++17", "-O0"], imgui_flags=[], imgui_users=(), shader_stamp="", stamp_def="",
-                      vk_lib_deps=b"", logo_text=b"", imgui_deps=b"", vk_sources=lambda: [str(src), str(other)],
+                      vk_lib_deps=b"", logo_text=b"", imgui_deps=b"", vk_sources=lambda: [str(src), str(other), str(d3d12)],
                       vk_pgo_flags=[])   # (RX_VK_PGO: no profile, as by default)
             exec(code, ns)
             return {Path(j[1]).name: (ns["object_key"](j[1], j[3], j[4]), j) for j in ns["vk_jobs"]}
@@ -79,6 +82,8 @@ def main():
         changed = jobs()
         assert result(changed["vk_dlss.cpp"]) == 22, "SDK header edit reused stale DLSS code from the actual job key"
         assert first["vk_dlss.cpp"][0] != changed["vk_dlss.cpp"][0]
+        assert result(changed["vk_dlssg_d3d12.cpp"]) == 22, "SDK header edit reused stale D3D12 DLSS-G code"
+        assert first["vk_dlssg_d3d12.cpp"][0] != changed["vk_dlssg_d3d12.cpp"][0]
         assert first["vk_other.cpp"][0] == changed["vk_other.cpp"][0], "SDK change invalidated an unrelated backend object"
         assert disabled["vk_dlss.cpp"][0] == jobs(None)["vk_dlss.cpp"][0], "disabled NGX depends on SDK headers"
         relocated = root / "relocated sdk"

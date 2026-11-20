@@ -97,6 +97,9 @@ int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, u
 /// Frame generation at Off or Auto (no fixed multiplier: dlss_fg_frames is not asked): its feature, if made, let go and its
 /// memory back, as when the Frame generation by row changes. Each such present (vk_replay.cpp); nothing to do is one load
 void dlss_fg_idle();
+/// (hookshot) The recording dlss_fg_frames recorded into was submitted (vk_replay.cpp): a set made through NGX's D3D12 side
+/// (vk_dlssg_d3d12.h) is sent behind it. Nothing to do (no set recorded, the Vulkan route's every present) is one load
+void dlss_fg_submitted();
 /// Before the process exits (mkwvk_close_asked): its feature let go with the queue idle
 void dlss_fg_close();
 

@@ -66,15 +66,29 @@ def main():
     if not started < given_up < create:
         fail("dlss_fg_frames: a set after frame generation was given up still goes to NGX")
     guard = frames[given_up:frames.index("}", given_up)]
-    if "if (g.feature) fg_release(g);" not in guard or "return g.refused++, skip(FG_SKIP_REFUSED);" not in frames[given_up:given_up + 300]:
+    if "if (fg_holds_feature(g)) fg_release(g);" not in guard or "return g.refused++, skip(FG_SKIP_REFUSED);" not in frames[given_up:given_up + 300]:
         fail("dlss_fg_frames: after giving up, the refused sets' feature is not let go (held for the rest of the run)")
+    # (hookshot: the feature is NGX's Vulkan one or, on the D3D12 route, vk_dlssg_d3d12.cpp's: both count as held)
+    holds = function(src, "bool fg_holds_feature(")
+    if "if (g.d3d12) return dlssg12::held();" not in holds or "return g.feature != nullptr;" not in holds:
+        fail("fg_holds_feature: the Vulkan feature or the D3D12 route's is not both counted as held")
+    release = function(src, "void fg_release(")
+    if "if (!fg_holds_feature(g)) return;" not in release or "dlssg12::release();" not in release:
+        fail("fg_release: the D3D12 route's feature is not let go with the Vulkan one")
     refused = frames.index("was refused (%#x)")
     off_at = frames.find("if (++g.refusals == kFgRefusalsOff) {", refused)
     if off_at < 0 or "g.start_failed = true;" not in frames[off_at:off_at + 200]:
         fail("dlss_fg_frames: refused sets in a row do not give frame generation up (start_failed: dlss_fg_runs says no)")
     loop_end = frames.find("    fg_barrier(cmd);\n    g.refusals = 0;")
-    if not refused < loop_end < frames.index("g.made++;"):
+    if not refused < loop_end < frames.index("g.made++;", refused):
         fail("dlss_fg_frames: a set made does not count the refusals again from 0")
+    # (hookshot: the D3D12 route's sets keep the same count: refused ones in a row give it up, a made one starts it again)
+    d3d12 = frames.find("if (g.d3d12) {")
+    if d3d12 >= 0:
+        branch = function(frames[d3d12:], "if (g.d3d12) {")
+        if not (0 <= branch.find("if (++g.refusals == kFgRefusalsOff) {") < branch.find("g.start_failed = true;")) \
+                or "g.refusals = 0;" not in branch or "return g.refused++, skip(FG_SKIP_REFUSED);" not in branch:
+            fail("dlss_fg_frames: the D3D12 route's refused sets are not counted as the Vulkan ones are")
     if not re.search(r"static bool told = false;.*?made frames asked, but its runtime makes %u at most"
                      r".*?return g\.too_many\+\+, skip\(FG_SKIP_TOO_MANY\);", frames, re.S):
         fail("dlss_fg_frames: more frames asked than its runtime makes is not said (once)")

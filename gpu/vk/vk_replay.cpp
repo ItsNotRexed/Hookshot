@@ -7536,6 +7536,7 @@ void do_present(const nvn_tex* t, const int crop[4], float cover) {
         memory_end_submission(r.cmd, r.part);
         full_barrier(r.cmd);
         submit_recording(r);   // (nothing is stopped at a present: drain)
+        dlss_fg_submitted();   // (hookshot: a DLSS-G set recorded into it (RX_VK_SHOT_MADE), sent through D3D12 behind it)
         if (pushed.load() < value) pushed = value;
         done_max = std::max(done_max, value), signaled = std::max(signaled, value);
         shot_ask_take();   // (an earlier present's, when the GPU is past it)
@@ -7545,6 +7546,7 @@ void do_present(const nvn_tex* t, const int crop[4], float cover) {
             interpolated = framegen_record(g.cmd, texture_view(tex, t, nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample),
                                            sw, sh, crop, cover, present_native_pq.load(std::memory_order_relaxed));
             submit_recording(g, false);
+            dlss_fg_submitted();   // (hookshot: a DLSS-G set made through NGX's D3D12 side, sent behind it)
         }
         // (frame generation at Off or Auto, where DLSS-G is not asked: its feature, if made, let go, vk_dlss.cpp)
         if (swapchain_framegen() < 2) dlss_fg_idle();
