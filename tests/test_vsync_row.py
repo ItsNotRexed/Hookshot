@@ -156,7 +156,9 @@ int main() {
         {8, 1, true, DLSS_OK, true, false, 8},
         {2, 1, false, DLSS_NEEDS_RTX, true, false, 2},   // (a device DLSS does not run on)
         {8, 5, false, DLSS_OK, false, false, 8},  // (another engine chosen: the row's, past DLSS-G's top too)
-        {1, 3, false, DLSS_OK, true, false, 1},   // (Auto and off: no fixed multiplier)
+        {1, 3, false, DLSS_OK, true, true, 2},    // (Auto with DLSS-G making the frames: its 2x, framegen_auto_dlss)
+        {1, 3, false, DLSS_OK, false, false, 1},  // (Auto of another engine, and off: no fixed multiplier)
+        {1, 3, true, DLSS_OK, true, false, 1},    // (Auto with DLSS-G given up: Auto's own rate)
         {0, 3, false, DLSS_OK, true, false, 0},
     };
     for (const Made& c : made) {
@@ -226,7 +228,7 @@ def main():
     runs = block(dlss, "bool dlss_fg_runs(int frames) {")
     most = block(dlss, "int dlss_fg_most() {\n")
     framegen_cpp = (ROOT / "gpu" / "vk" / "vk_framegen.cpp").read_text(encoding="utf-8")
-    capped = block(framegen_cpp, "int framegen_capped(")
+    capped = block(framegen_cpp, "int framegen_capped(") + "\n" + block(framegen_cpp, "int framegen_auto_dlss(")
     now = block(framegen_cpp, "int framegen_now() {")
     framegen = re.search(r"int swapchain_framegen\(\) \{[^\n]*\}", main_cpp)
     dlssg = re.search(r"bool swapchain_dlssg\(\) \{[^\n]*\}", main_cpp)

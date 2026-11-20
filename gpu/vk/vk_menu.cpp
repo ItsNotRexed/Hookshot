@@ -142,10 +142,11 @@ const char* hint_in(const char* const* t, int n, int lo, int v, int variant) {
 const char* tx_framegen(int v) {
     static const char* t[] = {"Off", "Auto", "2x", "3x", "4x", "5x", "6x", "7x", "8x"};
     // (Auto, chosen: who makes its frames now (vk_framegen.cpp framegen_maker, as the FPS counter names it). NVIDIA DLSS FG
-    // makes fixed multipliers only, so they are AMD FSR 3.1's or the built-in one's; none made lately (the game keeps up with
-    // the display): Auto alone)
+    // makes fixed multipliers only: Auto runs as its 2x while it makes them (vk_framegen.h framegen_auto_dlss), else they are
+    // AMD FSR 3.1's or the built-in one's; none made lately (the game keeps up with the display): Auto alone)
     if (v == 1 && opts.framegen == 1) {
         const FgMaker m = framegen_maker();
+        if (m == FgMaker::Dlss) return "Auto (DLSS FG)";
         if (m == FgMaker::Fsr3) return "Auto (FSR 3.1 FG)";
         if (m == FgMaker::BuiltIn) return "Auto (Built-in FG)";
     }
@@ -1340,7 +1341,8 @@ const char* hn_framegen_by(int v, int variant) {
         const FgMaker m = opts.framegen >= 1 ? framegen_maker() : FgMaker::None;
         if (m == FgMaker::DlssPaused) return paused;
         if (m != FgMaker::BuiltIn && m != FgMaker::Fsr3) return t[0];
-        why = opts.framegen == 1 ? (int)FG_SKIP_COUNT : dlss_fg_skip(&most);
+        // (Auto as it runs: its 2x while DLSS-G makes the frames, framegen_now, whose skipped sets have their own reason)
+        why = framegen_now() == 1 ? (int)FG_SKIP_COUNT : dlss_fg_skip(&most);
     }
     char* out = b[variant >= 0 ? variant : FG_SKIP_COUNT + kCannot + 3];
     if (forced) {   // (as the V-Sync row's switches)

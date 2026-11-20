@@ -81,6 +81,7 @@ void vkCmdClearColorImage(VkCommandBuffer, VkImage, VkImageLayout, const VkClear
 }
 bool init() { ++initializations; return true; }
 int multiplier() { return 2; }
+int framegen_now() { return opts.framegen; }   // (vk_framegen.cpp: the row as it runs; no DLSS-G here, so Auto is Auto)
 bool ensure_size(VkCommandBuffer, uint32_t w, uint32_t h) {
     // (the sets are made for the row's multiplier, which framegen_record then takes from fg.mult, as the real one)
     ++sizes; allocated_w = w; allocated_h = h; fg.mult = multiplier(); return true;

@@ -4,8 +4,9 @@ NGX tells the most frames its runtime makes between two of the game's (MultiFram
 RTX 40's). Past it NGX was asked for no set at all (vk_dlss.cpp dlss_fg_frames: FG_SKIP_TOO_MANY) and the renderer's own
 frame generation made every frame, with DLSS FG chosen: 7x and 8x on an RTX 50 were never DLSS FG. Now the fixed
 multiplier frame generation runs at, framegen_now (gpu/vk/vk_framegen.cpp), is the row's, but at most the runtime's most
-+ 1 while DLSS FG makes the frames; Off and Auto as they are; a saved value past it is kept (another engine runs it) and
-is shown and run as that top.
++ 1 while DLSS FG makes the frames; Off as it is; a saved value past it is kept (another engine runs it) and is shown and
+run as that top. Auto runs as 2x while DLSS FG makes the frames (framegen_auto_dlss): Auto's own rate is FSR 3.1's or the
+built-in one's, and with DLSS FG chosen their frames came between DLSS-G's, two looks mixed (a player's report, 2026-11-18).
 
 The real framegen_capped is compiled and run: 6x at most on a runtime that makes 5, 2x on one that makes 1, the row's
 value while the most is not known (0: NGX not asked yet, or another engine). The text checks: vk_dlss.cpp's
@@ -14,9 +15,10 @@ build without it);
 multiplier(), swapchain_framegen(), swapchain_dlssg(), create_swapchain's set_too_big and present_image's swapchain key
 take framegen_now(); the row shows the capped value and its arrows step from it, up to the top (past it round to Off, as
 past 8x); the control bridge's value is set as asked. At Auto the row names who makes its frames (FSR 3.1 FG or Built-in
-FG: DLSS FG makes fixed multipliers only). The real hn_framegen is compiled and run too: its 2x hint names AMD FSR 3.1
+FG, or DLSS FG at its 2x). The real hn_framegen is compiled and run too: its 2x hint names AMD FSR 3.1
 only where FSR 3.1 makes the frame, not while DLSS FG makes it (an RTX 40 with DLSS FG at a fixed multiplier, on a
-temporal Upscaler, runs at 2x).
+temporal Upscaler, runs at 2x). dlss_fg_inputs keeps its history by the multiplier as it runs (framegen_now), so Auto's
+2x has DLSS-G's inputs; Auto's own rate (framegen_record's auto_rate) only where DLSS-G does not make the frames.
 
     python -I -B tests/test_framegen_dlss_cap.py [--cxx g++]
 """
@@ -46,8 +48,13 @@ int main() {
     CHECK(framegen_capped(8, 0) == 8 && framegen_capped(3, 0) == 3);
     /* Off and Auto as they are */
     CHECK(framegen_capped(0, 5) == 0 && framegen_capped(1, 5) == 1 && framegen_capped(1, 1) == 1);
+    /* Auto: DLSS-G's 2x while it makes the frames, Auto's own rate otherwise; the rest as they are */
+    CHECK(framegen_auto_dlss(1, 1) == 2 && framegen_auto_dlss(1, 5) == 2);
+    CHECK(framegen_auto_dlss(1, 0) == 1 && framegen_auto_dlss(0, 5) == 0 && framegen_auto_dlss(0, 0) == 0);
+    CHECK(framegen_auto_dlss(2, 1) == 2 && framegen_auto_dlss(8, 5) == 8 && framegen_auto_dlss(4, 0) == 4);
+    CHECK(framegen_capped(framegen_auto_dlss(1, 1), 1) == 2 && framegen_capped(framegen_auto_dlss(1, 5), 5) == 2);
     if (failures) return 1;
-    std::puts("PASS: DLSS FG's multiplier stops at its runtime's most + 1");
+    std::puts("PASS: DLSS FG's multiplier stops at its runtime's most + 1, and Auto is its 2x");
     return 0;
 }
 """
@@ -97,7 +104,15 @@ def check_sources(framegen, main_cpp, dlss, menu, replay):
     assert "framegen_now()" in mult and "opts.framegen" not in mult, \
         "multiplier: frame generation runs at framegen_now(), the row's capped by DLSS FG's runtime"
     now = block(framegen, "int framegen_now() {", where="gpu/vk/vk_framegen.cpp")
-    assert "framegen_capped(opts.framegen, dlss_fg_most())" in now, "framegen_now: the row's value, capped while DLSS FG makes them"
+    assert "const int most = dlss_fg_most();" in now and \
+        "framegen_capped(framegen_auto_dlss(opts.framegen, most), most)" in now, \
+        "framegen_now: the row's value (Auto DLSS-G's 2x), capped while DLSS FG makes them"
+    record = block(framegen, "bool framegen_record(", where="gpu/vk/vk_framegen.cpp")
+    assert "const bool auto_rate = framegen_now() == 1;" in record and "opts.framegen" not in record, \
+        "framegen_record: Auto's own rate only where DLSS-G does not make the frames (no FSR 3.1 frames between its sets)"
+    inputs = block(dlss, "void dlss_fg_inputs(VkCommandBuffer cmd,", where="gpu/vk/vk_dlss.cpp")
+    assert "if (framegen_now() < 2) return void(g.have_last = false);" in inputs and "opts.framegen" not in inputs, \
+        "dlss_fg_inputs: the history by the multiplier as it runs (Auto's 2x has DLSS-G's inputs)"
     sf = block(main_cpp, "int swapchain_framegen() {", where="gpu/vk/vk_main.cpp")
     assert "framegen_now()" in sf and "opts.framegen" not in sf, "swapchain_framegen: the images for the capped multiplier"
     sd = block(main_cpp, "bool swapchain_dlssg() {", where="gpu/vk/vk_main.cpp")
@@ -120,8 +135,8 @@ def check_sources(framegen, main_cpp, dlss, menu, replay):
         "dlss_fg_frames: without a temporal Upscaler (no cap) the reason is the inputs, not the runtime's most"
     tx = block(menu, "const char* tx_framegen(int v) {", where="gpu/vk/vk_menu.cpp")
     assert "framegen_capped(v, dlss_fg_most())" in tx, "tx_framegen: a saved value past the top shows as the top"
-    assert "framegen_maker()" in tx and '"Auto (FSR 3.1 FG)"' in tx and '"Auto (Built-in FG)"' in tx, \
-        "tx_framegen: Auto names who makes its frames (DLSS FG makes fixed multipliers only)"
+    assert "framegen_maker()" in tx and '"Auto (FSR 3.1 FG)"' in tx and '"Auto (Built-in FG)"' in tx and \
+        'if (m == FgMaker::Dlss) return "Auto (DLSS FG)";' in tx, "tx_framegen: Auto names who makes its frames (DLSS FG at its 2x)"
     row = block(menu, "void set_row(Row& r, int v, int dir, bool keep = true) {", where="gpu/vk/vk_menu.cpp")
     assert "if (r.value == &opts.framegen && dir && v == *r.value + dir * r.step) {" in row and \
         "framegen_capped(*r.value, most)" in row and \
@@ -140,7 +155,8 @@ def main():
     dlss = (vk / "vk_dlss.cpp").read_text(encoding="utf-8")
     menu = (vk / "vk_menu.cpp").read_text(encoding="utf-8")
     replay = (vk / "vk_replay.cpp").read_text(encoding="utf-8")
-    capped = block(framegen, "int framegen_capped(", where="gpu/vk/vk_framegen.cpp")
+    capped = block(framegen, "int framegen_capped(", where="gpu/vk/vk_framegen.cpp") + "\n" + \
+        block(framegen, "int framegen_auto_dlss(", where="gpu/vk/vk_framegen.cpp")
     fixture = "#include <algorithm>\n" + capped + MAIN
     hint = HINT.replace("/* CAPPED */", capped).replace(
         "/* HINT */", block(menu, "const char* hn_framegen(int v, int variant) {", where="gpu/vk/vk_menu.cpp"))

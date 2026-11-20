@@ -12,8 +12,11 @@ void fg_latency_swapchain_gone();
 /// multiplier), a fixed one at most NVIDIA DLSS Frame Generation's runtime's most made frames + 1 while DLSS-G is to make the
 /// frames (vk_dlss.h dlss_fg_most: 6x on an RTX 50's runtime, 2x on an RTX 40's; that most is 0 otherwise: no cap). Past it
 /// NGX was not asked for the sets, and the renderer's own or AMD FSR 3.1 made every frame with DLSS FG chosen. A saved value
-/// past it is kept (another engine runs it), and is shown and run as that top. Off and Auto are as they are
+/// past it is kept (another engine runs it), and is shown and run as that top. Off is as it is. Auto runs as 2x while DLSS-G
+/// is to make the frames (framegen_auto_dlss): Auto's own rate is AMD FSR 3.1's or the built-in one's, and with DLSS FG
+/// chosen its frames were those engines' between DLSS-G's sets, two looks mixed. The row still shows Auto
 int framegen_capped(int framegen, int dlss_most);
+int framegen_auto_dlss(int framegen, int dlss_most);
 int framegen_now();
 /// (hookshot) Each present: frame generation off for 120 presents lets its images go (the built-in interpolation's two frames, its
 /// sets of made frames and their lumas and flows: about 112 MB at 2560x1440 2x, 823 MB at 4K 8x; FSR 3.1's frame interpolation's

@@ -86,6 +86,8 @@ int dlss_fg_skip(unsigned* most) {
     if (most) *most = 1;
     return skip_now;
 }
+int dlss_most = 0;   // (vk_dlss.cpp dlss_fg_most: DLSS-G able to make the frames now)
+int framegen_now() { return opts.framegen == 1 && dlss_most > 0 ? 2 : opts.framegen; }   // (vk_framegen.cpp: Auto its 2x)
 /* ENV */
 /* POSSIBLE */
 /* ASKED */
@@ -183,6 +185,10 @@ int main() {
     CHECK(starts(line(0), "NVIDIA DLSS Frame Generation (RTX 40"), "no reason known: not the choice's own line");
     opts.framegen = 1, skip_now = FG_SKIP_NONE;   // (Frame generation's Auto: the renderer's own always)
     CHECK(starts(line(0), "Not DLSS FG now: DLSS Frame Generation makes a fixed 2x"), "Frame generation's Auto not said");
+    // (Auto with DLSS-G able to run: its 2x, so a set it skipped says its own reason, not Auto's)
+    dlss_most = 1, maker = FgMaker::Fsr3, skip_now = FG_SKIP_INPUTS;
+    CHECK(starts(line(0), "Not DLSS FG now: No picture from a temporal Upscaler"), "Auto at DLSS-G's 2x: the skip's reason not said");
+    dlss_most = 0, maker = FgMaker::BuiltIn, skip_now = FG_SKIP_NONE;
     opts.framegen = 3;
     // (RX_VK_DLSS_FG=1: DLSS FG for the run, whatever the row says)
     reset_run();
