@@ -572,7 +572,9 @@ class Builder(tk.Tk):
         code = self.cfg.get("language", "en-US")
         self.language = tk.StringVar(value=dict(make_game.LANGUAGES).get(code, names[0]))
         self.prepare = tk.BooleanVar(value=self.cfg.get("prepare", "1") != "0")   # (make_game.py's last step: off, at the first start)
-        self.dlss = tk.BooleanVar(value=self.cfg.get("dlss", "0") == "1")
+        # (NVIDIA DLSS: ticked by default; NVIDIA's license is asked when it is ticked or, ticked by default, when Build is
+        # pressed, before anything is downloaded)
+        self.dlss = tk.BooleanVar(value=self.cfg.get("dlss", "1") == "1")
         self.fsr = tk.BooleanVar(value=self.cfg.get("fsr", "0") == "1")   # (AMD FSR 4: make_game.py --fsr)
         self.check_text = tk.StringVar()
         self.space_text = tk.StringVar()
@@ -1514,6 +1516,11 @@ class Builder(tk.Tk):
         except ValueError as error:
             return messagebox.showerror("Hookshot", str(error))
         code = next((c for c, n in make_game.LANGUAGES if n == self.language.get()), "en-US")
+        if hasattr(self, "dlss") and self.dlss.get() and not license_accepted(self.cfg):
+            if messagebox.askyesno("NVIDIA DLSS", DLSS_LICENSE):
+                self.cfg["nvidia_license"] = "1"
+            else:
+                self.dlss.set(False)   # (declined: built without DLSS)
         dlss = bool(self.dlss.get()) if hasattr(self, "dlss") else False
         self.cfg.update(kind=self.kind.get(), nup=self.nup.get(), romfs=self.romfs.get(), exefs=self.exefs.get(), out=out, language=code,
                         prepare="1" if self.prepare.get() else "0", **({"dlss": "1" if dlss else "0"} if hasattr(self, "dlss") else {}))

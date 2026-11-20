@@ -1042,7 +1042,8 @@ Hookshot never includes or redistributes them: each build downloads them for its
 license. Never share a game folder built with them, and do not post builds made with them.
 
 - **Windows, the Hookshot Builder:** tick **NVIDIA DLSS (downloads NVIDIA's SDK under NVIDIA's license)** before you
-  build. It is off by default and shows NVIDIA's license when you tick it. The build downloads the SDK into
+  build. It is on by default and shows NVIDIA's license before the first download: when you press Build, or when you
+  tick it again after unticking it. Declining builds the game without DLSS. The build downloads the SDK into
   `%LOCALAPPDATA%\HookshotBuilder\ngx-sdk` and puts DLSS's runtime, `nvngx_dlss.dll`, and DLSS Frame Generation's,
   `nvngx_dlssg.dll`, in the game folder's `ngx` folder.
 - **Windows, the command line:** `python -I scripts/ngx_sdk.py --platform windows <sdk folder>` asks you to accept

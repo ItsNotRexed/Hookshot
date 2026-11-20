@@ -9,6 +9,8 @@ sealed class BuilderSettings
     public string? Exefs { get; set; }
     public bool Dlss { get; set; }   // (NVIDIA DLSS ticked: NVIDIA's license was accepted)
     public bool DlssLicense { get; set; }   // (NVIDIA's license accepted on the DLSS tick: what keeps an update's DLSS, not the SDK's files)
+    public bool DlssPending { get; set; }   // (NVIDIA DLSS ticked, as it is by default, NVIDIA's license not accepted yet: asked when Build is pressed)
+    public bool Sm86 { get; set; }   // (DLSS frame generation on RTX 20 and 30 ticked: dlssg_for_sm86's notice was accepted)
     public bool Fsr { get; set; }    // (AMD FSR 4 ticked)
     public bool FsrLicense { get; set; }   // (AMD's license accepted when it was ticked: a tick saved before it was asked has not)
     public bool PrepareLater { get; set; }   // ("Prepare shaders now" unticked)

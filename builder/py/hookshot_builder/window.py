@@ -50,6 +50,16 @@ DLSS_LICENSE = (
     "folder's ngx folder). "
     "Hookshot never includes or shares them: never share a game folder built with them.\n\nDo you accept NVIDIA's license?")
 
+SM86_NOTICE = (
+    "DLSS frame generation runs on RTX 40 and newer. dlssg_for_sm86 makes it run on RTX 20 and 30 cards. It is a third "
+    "party's project, neither Hookshot's nor NVIDIA's: github.com/sdli1995/dlssg_for_sm86\n\n"
+    "With it ticked, the build downloads the project's newest release from GitHub, checked against the SHA-256 GitHub gives "
+    "for it, and puts winmm.dll, dlssg_sm86.ini and the dlssg_sm86 folder in the game folder. Its own code is under the MIT "
+    "license, but its release also carries NVIDIA's DLSS Frame Generation runtime and kernels made from NVIDIA's, in binary "
+    "form and under no license of the project's (its THIRD_PARTY_NOTICES.txt, put beside them).\n\n"
+    "Hookshot never includes or shares it: never share a game folder with it. It needs NVIDIA DLSS, ticked with it.\n\n"
+    "Download it?")
+
 
 class Poster(QObject):
     """Calls from worker threads run on the window's thread"""
@@ -746,12 +756,22 @@ class Window(QWidget):
         work_col.setFixedWidth(160)
         row4 = hbox(hbox(Glyph("info"), 8, self.tools_note), 20)
         row4.addWidget(work_col, 0, Qt.AlignmentFlag.AlignTop)
-        self.dlss_tick = Tick("NVIDIA DLSS (downloads NVIDIA's SDK under NVIDIA's license)")
+        # (NVIDIA DLSS: ticked by default, NVIDIA's license asked when it is ticked or, ticked by default, when Build is
+        # pressed, before anything is downloaded)
+        self.dlss_tick = Tick("NVIDIA DLSS (downloads NVIDIA's SDK under NVIDIA's license)", True)
         self.dlss_tick.clicked.connect(self.dlss_changed)
-        dnote = note("For NVIDIA RTX graphics cards. NVIDIA's files stay on this PC: never share a game folder built with them.", 12)
+        dnote = note("For NVIDIA RTX graphics cards. NVIDIA's license is shown before the download. NVIDIA's files stay on this "
+                     "PC: never share a game folder built with them.", 12)
         dnote.setContentsMargins(26, 4, 0, 0)
+        # (dlssg_for_sm86: off unless ticked, a third party's; its notice shown when ticked. make_game.py, scripts/dlssg_sm86.py)
+        self.sm86_tick = Tick("DLSS frame generation on RTX 20 and 30 (downloads dlssg_for_sm86, a third party's)")
+        self.sm86_tick.clicked.connect(self.sm86_changed)
+        snote = note("For RTX 20 and 30 cards: RTX 40 and newer run DLSS frame generation without it. It carries NVIDIA's "
+                     "files: never share a game folder with it.", 12)
+        snote.setContentsMargins(26, 4, 0, 0)
         found = section("FOUND ON THIS PC")
-        content = holder(vbox(self.files_title, self.files_sub, found, card, 10, links, row3, 12, row4, 14, self.dlss_tick, dnote, None))
+        content = holder(vbox(self.files_title, self.files_sub, found, card, 10, links, row3, 12, row4, 14, self.dlss_tick, dnote,
+                              10, self.sm86_tick, snote, None))
         self.space_bar = Bar("Go", 160)
         self.space_text = note("", 12)
         self.space_text.setWordWrap(False)
@@ -1076,8 +1096,9 @@ class Window(QWidget):
             return
         if s.get("Out"):
             self.out_path.setText(s["Out"])
-        self.dlss_tick.setChecked(bool(s.get("Dlss")))
-        self.dlss_license = bool(s.get("DlssLicense"))
+        self.dlss_tick.setChecked(bool(s.get("Dlss") or s.get("DlssPending")))
+        self.dlss_license = bool(s.get("DlssLicense") or s.get("Dlss"))   # (a tick saved before the record: kept only once accepted)
+        self.sm86_tick.setChecked(bool(s.get("Sm86")))
         self.prepare_tick.setChecked(not s.get("PrepareLater"))
         r, x, n = s.get("Romfs"), s.get("Exefs"), s.get("Nup")
         if r and x and os.path.isdir(r) and os.path.isfile(os.path.join(x, "main")):
@@ -1090,9 +1111,11 @@ class Window(QWidget):
             self.chosen_nup = n
 
     def save_settings(self):
+        license = getattr(self, "dlss_license", False) or bool(core.load_settings().get("DlssLicense"))
         core.save_settings({"Out": self.out_path.text(), "Nup": None if self.romfs else self.chosen_nup, "Romfs": self.romfs,
-                            "Exefs": self.exefs, "Dlss": self.dlss_tick.isChecked(),
-                            "DlssLicense": getattr(self, "dlss_license", False) or bool(core.load_settings().get("DlssLicense")),
+                            "Exefs": self.exefs, "Dlss": self.dlss_tick.isChecked() and license,
+                            "DlssLicense": license, "DlssPending": self.dlss_tick.isChecked() and not license,
+                            "Sm86": self.sm86_tick.isChecked(),
                             "PrepareLater": not self.prepare_tick.isChecked()})
 
     def preview(self, what):
@@ -1334,6 +1357,8 @@ class Window(QWidget):
     # ================= 2: the build =================
 
     def start_build(self):
+        if self.mode != "up_to_date" and not self.ask_dlss_license():
+            self.refresh_mode()   # (declined: built without DLSS)
         if self.mode == "update_game":
             self.save_settings()
             updater.update_folder(self, self.out_path.text(), self.update_target, False)
@@ -1364,16 +1389,55 @@ class Window(QWidget):
         self.prepare_now = self.prepare_tick.isChecked()
         if not self.prepare_now:
             args.append(SHADERS_LATER)
-        self.run(tools, args, dlss=self.dlss_tick.isChecked())
+        dlss = self.dlss_tick.isChecked() and getattr(self, "dlss_license", False)
+        if dlss and self.sm86_tick.isChecked():
+            args += ["--fetch-dlssg-sm86", "--accept-dlssg-sm86-notice"]
+        elif getattr(self, "sm86_unticked", False):
+            args.append("--no-dlssg-sm86")   # (unticked here: what an earlier build put in is taken out, only a folder it marked)
+        self.run(tools, args, dlss=dlss)
 
     def dlss_changed(self):
-        if self.dlss_tick.isChecked():
+        if self.dlss_tick.isChecked() and not getattr(self, "dlss_license", False):
             b = QMessageBox.question(self, "NVIDIA DLSS", DLSS_LICENSE, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
             if b != QMessageBox.StandardButton.Yes:
                 self.dlss_tick.setChecked(False)
             else:
                 self.dlss_license = True   # (kept in the settings, DlssLicense: an update keeps DLSS by it, not the SDK's files)
+        if not self.dlss_tick.isChecked() and self.sm86_tick.isChecked():
+            self.sm86_tick.setChecked(False)   # (it serves DLSS frame generation)
+            self.sm86_unticked = True
         self.save_settings()   # (kept at once: ticked and closed, it is still ticked next time)
+
+    def ask_dlss_license(self):
+        """NVIDIA DLSS is ticked by default, its license not asked until a build would download NVIDIA's SDK: asked here, when
+        Build or Update is pressed. False when it was declined (the tick then cleared, as dlss_changed does)"""
+        if not self.dlss_tick.isChecked() or getattr(self, "dlss_license", False):
+            return True
+        b = QMessageBox.question(self, "NVIDIA DLSS", DLSS_LICENSE, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        if b == QMessageBox.StandardButton.Yes:
+            self.dlss_license = True
+            self.save_settings()
+            return True
+        self.dlss_tick.setChecked(False)
+        if self.sm86_tick.isChecked():
+            self.sm86_tick.setChecked(False)
+            self.sm86_unticked = True
+        self.save_settings()
+        return False
+
+    def sm86_changed(self):
+        """The RTX 20 and 30 tick (dlssg_for_sm86): its notice first, and the tick stays only when it is accepted. It serves DLSS
+        frame generation, so NVIDIA DLSS is ticked with it (NVIDIA's license asked when Build is pressed, if not yet)"""
+        if self.sm86_tick.isChecked():
+            b = QMessageBox.question(self, "DLSS frame generation on RTX 20 and 30", SM86_NOTICE,
+                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            if b != QMessageBox.StandardButton.Yes:
+                self.sm86_tick.setChecked(False)
+            else:
+                self.dlss_tick.setChecked(True)
+        if not self.sm86_tick.isChecked():
+            self.sm86_unticked = True
+        self.save_settings()
 
     def make_rows(self, update, shaders=False):
         while self.stage_list.count():
@@ -1789,7 +1853,12 @@ class Window(QWidget):
         # gone (deleted, a new builder folder) the update built without DLSS and its runtime went)
         dlss = os.path.isfile(os.path.join(folder, "ngx", "nvngx_dlss.dll")) and (
             bool(core.load_settings().get("DlssLicense")) or os.path.isfile(os.path.join(core.ngx_sdk(), "LICENSE.txt")))
-        self.run(tools, ["--update", folder] + ([] if self.prepare_now else [SHADERS_LATER]), keep_rows=True, dlss=dlss)
+        args = ["--update", folder] + ([] if self.prepare_now else [SHADERS_LATER])
+        # (dlssg_for_sm86, DLSS frame generation on RTX 20 and 30: its saved tick, with DLSS. A folder that has it keeps it by
+        # its mark, ticked or not here)
+        if dlss and core.load_settings().get("Sm86"):
+            args += ["--fetch-dlssg-sm86", "--accept-dlssg-sm86-notice"]
+        self.run(tools, args, keep_rows=True, dlss=dlss)
 
     def quit_app(self):
         QApplication.quit()

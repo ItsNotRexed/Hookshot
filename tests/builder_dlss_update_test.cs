@@ -12,6 +12,7 @@ sealed class Window
     public static string SettingsPath = "";
     public bool prepareNow = true;
     public bool? Dlss, Fsr;
+    public bool sm86Unticked;   // (the window's: the RTX 20 and 30 tick unticked since it opened)
     public List<string>? Args;
     void Run(Tools tools, List<string> args, bool keepRows, bool dlss, bool fsr = false)
     {
@@ -34,14 +35,18 @@ static class Program
 
     /// fsr: AMD's runtime fetched (the license accepted). built: the folder built with FSR 4 (--fsr), which follows the saved
     /// tick alone; null: as fsr
-    static void Update(string game, bool expected, bool shaders = true, bool fsr = false, bool? built = null)
+    /// sm86: dlssg_for_sm86 asked for (its saved tick, with DLSS)
+    static void Update(string game, bool expected, bool shaders = true, bool fsr = false, bool? built = null, bool sm86 = false,
+                       bool unticked = false)
     {
-        var w = new Window { prepareNow = shaders };
+        var w = new Window { prepareNow = shaders, sm86Unticked = unticked };
         w.UpdateBuild(new Tools(), game);
         Check(w.Dlss == expected, "Wrong DLSS decision for the saved choice and existing installation.");
         Check(w.Fsr == fsr, "Wrong AMD FSR 4 decision for the saved choice and existing installation.");
         var args = new List<string> { "--update", game };
         if (built ?? fsr) args.Add("--fsr");
+        if (sm86) args.AddRange(new[] { "--fetch-dlssg-sm86", "--accept-dlssg-sm86-notice" });
+        else if (unticked) args.Add("--no-dlssg-sm86");
         if (!shaders) args.Add("--no-prepare-shaders");
         Check(w.Args!.SequenceEqual(args), $"Wrong update/shader arguments: [{string.Join(" ", w.Args!)}], not [{string.Join(" ", args)}].");
     }
@@ -89,6 +94,16 @@ static class Program
             File.WriteAllText(Window.SettingsPath, "{\"Dlss\":true}");
             Update(game, true); // The accepted preference also repairs a partial SDK.
             Check(File.ReadAllText(runtime) == "authored runtime placeholder", "Update decision modified the existing runtime.");
+            // dlssg_for_sm86 (DLSS frame generation on RTX 20 and 30): its saved tick asks for it, only with DLSS built
+            File.WriteAllText(Window.SettingsPath, "{\"Dlss\":true,\"Sm86\":true}");
+            Update(game, true, sm86: true);
+            File.WriteAllText(Window.SettingsPath, "{\"Sm86\":true}");
+            Update(game, false); // No NVIDIA license here: no DLSS, so not the enabler either.
+            File.WriteAllText(Window.SettingsPath, "{\"Dlss\":true}");
+            Update(game, true, unticked: true); // Unticked in the window: taken out (make_game.py, only a folder it marked).
+            // NVIDIA DLSS ticked by default, its license not asked yet: an update never takes that for an accepted license
+            File.WriteAllText(Window.SettingsPath, "{\"DlssPending\":true}");
+            Update(game, false);
 
             // AMD FSR 4, the same rule: the saved, license-accepted tick, or a folder built with FSR 4 whose AMD runtime
             // was fetched (AMD's license saved beside it). NVIDIA's license is not there here, so no DLSS. Authored

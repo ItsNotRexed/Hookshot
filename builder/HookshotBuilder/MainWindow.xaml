@@ -220,13 +220,20 @@
             </StackPanel>
           </Grid>
 
-          <!-- NVIDIA DLSS: off unless ticked. Ticking it shows NVIDIA's license; the build downloads NVIDIA's SDK under it
-               (make_game.py, scripts/ngx_sdk.py). Nothing of NVIDIA's comes with the builder -->
+          <!-- NVIDIA DLSS: ticked by default. NVIDIA's license is shown when it is ticked, or, ticked by default, when Build
+               is pressed, before anything is downloaded; the build downloads NVIDIA's SDK under it (make_game.py,
+               scripts/ngx_sdk.py). Nothing of NVIDIA's comes with the builder -->
           <StackPanel Grid.Row="6" Margin="0,14,0,0">
-            <CheckBox x:Name="DlssTick" Style="{StaticResource Tick}" IsChecked="False" Click="DlssChanged"
+            <CheckBox x:Name="DlssTick" Style="{StaticResource Tick}" IsChecked="True" Click="DlssChanged"
                       Content="NVIDIA DLSS (downloads NVIDIA's SDK under NVIDIA's license)"/>
             <TextBlock Style="{StaticResource Note}" FontSize="12" Margin="26,4,0,0" TextWrapping="Wrap"
-                       Text="For NVIDIA RTX graphics cards. NVIDIA's files stay on this PC: never share a game folder built with them."/>
+                       Text="For NVIDIA RTX graphics cards. NVIDIA's license is shown before the download. NVIDIA's files stay on this PC: never share a game folder built with them."/>
+            <!-- dlssg_for_sm86: off unless ticked. A third party's, neither Hookshot's nor NVIDIA's; ticking it shows its
+                 notice, and the build downloads its newest release (make_game.py, scripts/dlssg_sm86.py). Needs NVIDIA DLSS -->
+            <CheckBox x:Name="Sm86Tick" Style="{StaticResource Tick}" IsChecked="False" Margin="0,10,0,0" Click="Sm86Changed"
+                      Content="DLSS frame generation on RTX 20 and 30 (downloads dlssg_for_sm86, a third party's)"/>
+            <TextBlock Style="{StaticResource Note}" FontSize="12" Margin="26,4,0,0" TextWrapping="Wrap"
+                       Text="For RTX 20 and 30 cards: RTX 40 and newer run DLSS frame generation without it. It carries NVIDIA's files: never share a game folder with it."/>
             <!-- AMD FSR 4: off unless ticked. Ticking it shows AMD's license; the build downloads AMD's runtime under it
                  (make_game.py, scripts/ffx_sdk.py). Nothing of AMD's comes with the builder -->
             <CheckBox x:Name="FsrTick" Style="{StaticResource Tick}" IsChecked="False" Margin="0,10,0,0" Click="FsrChanged"

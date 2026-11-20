@@ -48,6 +48,14 @@ static class Program
             File.Delete(Path.Combine(game, ".hookshot_fsr"));
             Is(game, false, true, true, "AMD FSR 4");   // (DLLs alone: the game was not built with FSR 4)
 
+            // (dlssg_for_sm86: lacking until scripts/dlssg_sm86.py's mark is in the folder, between DLSS and FSR 4 on the page)
+            Check(UpscalerParts.Missing(game, true, true, true, sm86: true).SequenceEqual(
+                      new[] { "NVIDIA DLSS", "DLSS frame generation on RTX 20 and 30", "AMD FSR 4" }), "sm86 lacking, in the page's order");
+            Directory.CreateDirectory(Path.Combine(game, "dlssg_sm86"));
+            File.WriteAllText(Path.Combine(game, "dlssg_sm86", "hookshot_release.txt"), "0.4.2\n");
+            Check(!UpscalerParts.Missing(game, false, false, false, sm86: true).Any(), "sm86 put in: nothing lacking");
+            Check(!UpscalerParts.Missing(Path.Combine(root, "no such folder"), false, false, false).Any(), "sm86 unticked: not asked");
+
             Is(Path.Combine(root, "no such folder"), true, true, true, "NVIDIA DLSS", "AMD FSR 4");
             Is("", true, false, false, "NVIDIA DLSS");   // (no folder chosen: as missing, no exception)
             Console.WriteLine($"Builder upscaler checks passed ({checks} assertions).");

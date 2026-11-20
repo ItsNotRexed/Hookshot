@@ -37,13 +37,13 @@ class PyBuilderDlssUpdate(unittest.TestCase):
         self.namespace = dict(os=os, core=core, SHADERS_LATER="--no-prepare-shaders")
         exec(compile(ast.Module(body=[update_build()], type_ignores=[]), "window.update_build", "exec"), self.namespace)
 
-    def decision(self):
-        """the dlss= update_build hands to run()"""
+    def decision(self, more=()):
+        """the dlss= update_build hands to run(); more: the arguments it adds after --update <folder>"""
         got = {}
         win = types.SimpleNamespace(download=None, rows={}, prepare_now=True,
                                     run=lambda tools, args, keep_rows, dlss: got.update(dlss=dlss, args=args))
         self.namespace["update_build"](win, "tools", str(self.game))
-        self.assertEqual(got["args"], ["--update", str(self.game)])
+        self.assertEqual(got["args"], ["--update", str(self.game)] + list(more))
         return got["dlss"]
 
     def runtime(self):
@@ -69,6 +69,20 @@ class PyBuilderDlssUpdate(unittest.TestCase):
         self.runtime()
         self.license_file()
         self.assertTrue(self.decision())    # (no record yet: the SDK's LICENSE.txt, as before)
+
+    def test_sm86_follows_its_tick_with_dlss(self):
+        # (dlssg_for_sm86, DLSS frame generation on RTX 20 and 30: asked for by its saved tick, only with DLSS built)
+        self.settings["Sm86"] = True
+        self.runtime()
+        self.assertFalse(self.decision())   # (no NVIDIA license: no DLSS, so not the enabler either)
+        self.settings["DlssLicense"] = True
+        self.assertTrue(self.decision(["--fetch-dlssg-sm86", "--accept-dlssg-sm86-notice"]))
+
+    def test_a_pending_tick_is_not_a_license(self):
+        # (NVIDIA DLSS ticked by default, its license not asked yet: an update never takes that for an accepted license)
+        self.settings["DlssPending"] = True
+        self.runtime()
+        self.assertFalse(self.decision())
 
 
 if __name__ == "__main__":

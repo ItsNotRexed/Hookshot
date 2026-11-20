@@ -11,13 +11,17 @@ static class UpscalerParts
     /// NVIDIA DLSS: make_game.py puts NVIDIA's runtime in the folder's ngx folder only when it builds with NVIDIA's SDK
     /// (place_ngx_runtime). AMD FSR 4: make_game.py marks a folder built with it (.hookshot_fsr); with AMD's license accepted
     /// the build also fetches AMD's runtime, so a folder built with FSR 4 without AMD's DLLs (beside the exe or in the folder,
-    /// where gpu/vk/vk_fsr4.cpp looks) lacks it too. Without the license, the DLLs are the player's to put there
-    public static List<string> Missing(string folder, bool dlss, bool fsr, bool fsrLicense)
+    /// where gpu/vk/vk_fsr4.cpp looks) lacks it too. Without the license, the DLLs are the player's to put there.
+    /// dlssg_for_sm86 (DLSS frame generation on RTX 20 and 30): scripts/dlssg_sm86.py marks the folder it put it in
+    /// (dlssg_sm86\hookshot_release.txt)
+    public static List<string> Missing(string folder, bool dlss, bool fsr, bool fsrLicense, bool sm86 = false)
     {
         var missing = new List<string>();
         try
         {
             if (dlss && !File.Exists(Path.Combine(folder, "ngx", "nvngx_dlss.dll"))) missing.Add("NVIDIA DLSS");
+            if (sm86 && !File.Exists(Path.Combine(folder, "dlssg_sm86", "hookshot_release.txt")))
+                missing.Add("DLSS frame generation on RTX 20 and 30");
             if (fsr && (!File.Exists(Path.Combine(folder, ".hookshot_fsr")) || fsrLicense && !HasFsrRuntime(folder)))
                 missing.Add("AMD FSR 4");
         }

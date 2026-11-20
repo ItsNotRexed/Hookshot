@@ -194,7 +194,8 @@ public partial class MainWindow : Window
         else mode = Mode.Build;
         // (an up-to-date game without an upscaler ticked here: Update builds it again with it, as Play would change nothing)
         var lacking = mode == Mode.UpToDate
-            ? UpscalerParts.Missing(OutPath.Text, DlssTick.IsChecked == true, FsrTick.IsChecked == true, fsrLicense)
+            ? UpscalerParts.Missing(OutPath.Text, DlssTick.IsChecked == true, FsrTick.IsChecked == true, fsrLicense,
+                                    Sm86Tick.IsChecked == true)
             : new List<string>();
         if (lacking.Count > 0) mode = Mode.UpdateGame;
         switch (mode)
@@ -521,8 +522,9 @@ public partial class MainWindow : Window
         s.Exefs = BuilderHome.LoadPath(s.Exefs);
         PrepareTick.IsChecked = !s.PrepareLater;
         if (!string.IsNullOrEmpty(s.Out)) OutPath.Text = s.Out;
-        DlssTick.IsChecked = s.Dlss;
-        dlssLicenseAccepted = s.DlssLicense;
+        DlssTick.IsChecked = s.Dlss || s.DlssPending;
+        dlssLicenseAccepted = s.DlssLicense || s.Dlss;   // (a tick saved before the record was kept only once accepted)
+        Sm86Tick.IsChecked = s.Sm86;
         FsrTick.IsChecked = s.Fsr;
         fsrLicense = s.FsrLicense;
         MemoryBox.SelectedItem = BuildMemory.Saved(MemoryBox.ItemsSource.Cast<object>(), s.MemoryGb);
@@ -550,7 +552,10 @@ public partial class MainWindow : Window
             var s = new BuilderSettings { Out = BuilderHome.SavePath(OutPath.Text),
                                           Nup = BuilderHome.SavePath(romfs == null ? chosenNup : null),
                                           Romfs = BuilderHome.SavePath(romfs), Exefs = BuilderHome.SavePath(exefs),
-                                          Dlss = DlssTick.IsChecked == true, DlssLicense = dlssLicenseAccepted,
+                                          Dlss = DlssTick.IsChecked == true && dlssLicenseAccepted,
+                                          DlssLicense = dlssLicenseAccepted,
+                                          DlssPending = DlssTick.IsChecked == true && !dlssLicenseAccepted,
+                                          Sm86 = Sm86Tick.IsChecked == true,
                                           Fsr = FsrTick.IsChecked == true,
                                           FsrLicense = fsrLicense,
                                           PrepareLater = PrepareTick.IsChecked != true,
@@ -936,6 +941,7 @@ public partial class MainWindow : Window
 
     async void StartBuild(object sender, RoutedEventArgs e)
     {
+        if (mode != Mode.UpToDate && !AskDlssLicense()) RefreshMode();   // (declined: built without DLSS, Update may become Play)
         switch (mode)
         {
             case Mode.UpdateGame:   // (the kept game files; the newer builder first when this one is older)
@@ -974,8 +980,9 @@ public partial class MainWindow : Window
         else return;
         args.AddRange(new[] { "--out", OutPath.Text, "--language", lang.Code });
         if (FsrTick.IsChecked == true) args.Add("--fsr");   // (an --update of the folder keeps it: make_game.py's mark)
+        Sm86Args(args, DlssTick.IsChecked == true && Sm86Tick.IsChecked == true);
         prepareNow = PrepareTick.IsChecked == true;
-        Run(tools, ShaderStep.Args(args, prepareNow), dlss: DlssTick.IsChecked == true,
+        Run(tools, ShaderStep.Args(args, prepareNow), dlss: DlssTick.IsChecked == true && dlssLicenseAccepted,
             fsr: FsrTick.IsChecked == true && fsrLicense);
     }
 
@@ -994,15 +1001,71 @@ public partial class MainWindow : Window
     /// license dialog's text)
     bool dlssLicenseAccepted;
 
-    /// The NVIDIA DLSS tick: NVIDIA's license first, and the tick stays only when it is accepted
+    /// The NVIDIA DLSS tick: NVIDIA's license first, and the tick stays only when it is accepted. Unticked, the RTX 20 and 30
+    /// tick goes with it (it serves DLSS frame generation)
     void DlssChanged(object sender, RoutedEventArgs e)
     {
-        if (DlssTick.IsChecked == true &&
+        if (DlssTick.IsChecked == true && !dlssLicenseAccepted &&
             MessageBox.Show(this, DlssLicense, "NVIDIA DLSS", MessageBoxButton.YesNo, MessageBoxImage.Information) != MessageBoxResult.Yes)
             DlssTick.IsChecked = false;
         else if (DlssTick.IsChecked == true)
             dlssLicenseAccepted = true;
+        if (DlssTick.IsChecked != true && Sm86Tick.IsChecked == true)
+        {
+            Sm86Tick.IsChecked = false;
+            sm86Unticked = true;
+        }
         SaveSettings();   // (kept at once, not only when Build is pressed: ticked and closed, it is still ticked next time)
+        RefreshMode();    // (a game built without it: Update, not Play)
+    }
+
+    /// NVIDIA DLSS is ticked by default, its license not asked until a build would download NVIDIA's SDK: asked here, when
+    /// Build or Update is pressed. Returns false when it was declined (the tick then cleared, as DlssChanged does)
+    bool AskDlssLicense()
+    {
+        if (DlssTick.IsChecked != true || dlssLicenseAccepted) return true;
+        if (MessageBox.Show(this, DlssLicense, "NVIDIA DLSS", MessageBoxButton.YesNo, MessageBoxImage.Information) == MessageBoxResult.Yes)
+        {
+            dlssLicenseAccepted = true;
+            SaveSettings();
+            return true;
+        }
+        DlssTick.IsChecked = false;
+        if (Sm86Tick.IsChecked == true)
+        {
+            Sm86Tick.IsChecked = false;
+            sm86Unticked = true;
+        }
+        SaveSettings();
+        return false;
+    }
+
+    const string Sm86Notice =
+        "DLSS frame generation runs on RTX 40 and newer. dlssg_for_sm86 makes it run on RTX 20 and 30 cards. It is a third " +
+        "party's project, neither Hookshot's nor NVIDIA's: github.com/sdli1995/dlssg_for_sm86\n\n" +
+        "With it ticked, the build downloads the project's newest release from GitHub, checked against the SHA-256 GitHub gives " +
+        "for it, and puts winmm.dll, dlssg_sm86.ini and the dlssg_sm86 folder in the game folder. Its own code is under the MIT " +
+        "license, but its release also carries NVIDIA's DLSS Frame Generation runtime and kernels made from NVIDIA's, in binary " +
+        "form and under no license of the project's (its THIRD_PARTY_NOTICES.txt, put beside them).\n\n" +
+        "Hookshot never includes or shares it: never share a game folder with it. It needs NVIDIA DLSS, ticked with it.\n\n" +
+        "Download it?";
+
+    /// The RTX 20 and 30 tick unticked since the window opened: the next build takes out what an earlier one put in
+    /// (make_game.py --no-dlssg-sm86, only a folder scripts/dlssg_sm86.py marked). Otherwise an update keeps it by that mark
+    bool sm86Unticked;
+
+    /// The RTX 20 and 30 tick (dlssg_for_sm86): its notice first, and the tick stays only when it is accepted. It serves DLSS
+    /// frame generation, so NVIDIA DLSS is ticked with it (NVIDIA's license is asked when Build is pressed, if not yet)
+    void Sm86Changed(object sender, RoutedEventArgs e)
+    {
+        if (Sm86Tick.IsChecked == true &&
+            MessageBox.Show(this, Sm86Notice, "DLSS frame generation on RTX 20 and 30", MessageBoxButton.YesNo,
+                            MessageBoxImage.Information) != MessageBoxResult.Yes)
+            Sm86Tick.IsChecked = false;
+        else if (Sm86Tick.IsChecked == true)
+            DlssTick.IsChecked = true;
+        if (Sm86Tick.IsChecked != true) sm86Unticked = true;
+        SaveSettings();
         RefreshMode();    // (a game built without it: Update, not Play)
     }
 
@@ -1641,9 +1704,18 @@ public partial class MainWindow : Window
         // --fsr: the folder was built again without FSR 4, the mark never written, and Update offered again, for good)
         var args = new List<string> { "--update", folder };
         if (saved?.Fsr == true) args.Add("--fsr");
+        Sm86Args(args, dlss && saved?.Sm86 == true);   // (a folder that has it keeps it by its mark, ticked or not here)
         // (prepareNow: the saved choice, read in BeginUpdate. The launcher's Update and the --update start after a self-update never
         // ran ApplySettings, so the tick there is only its default)
         Run(tools, ShaderStep.Args(args, prepareNow), keepRows: true, dlss: dlss, fsr: fsr);
+    }
+
+    /// make_game.py's dlssg_for_sm86 arguments: the download with its notice accepted when ticked (and NVIDIA DLSS built,
+    /// which it serves); when unticked here, the folder's taken out
+    void Sm86Args(List<string> args, bool ticked)
+    {
+        if (ticked) args.AddRange(new[] { "--fetch-dlssg-sm86", "--accept-dlssg-sm86-notice" });
+        else if (sm86Unticked) args.Add("--no-dlssg-sm86");
     }
 
     // ================= the window =================

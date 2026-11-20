@@ -16,10 +16,11 @@ ROOT = Path(__file__).resolve().parents[1]
 def check_source(source):
     window = (source / "builder/HookshotBuilder/MainWindow.xaml.cs").read_text(encoding="utf-8")
     refresh = window[window.index("    void RefreshMode()"):window.index("\n    }", window.index("    void RefreshMode()"))]
-    assert "UpscalerParts.Missing(OutPath.Text, DlssTick.IsChecked == true, FsrTick.IsChecked == true, fsrLicense)" in refresh
+    assert ("UpscalerParts.Missing(OutPath.Text, DlssTick.IsChecked == true, FsrTick.IsChecked == true, fsrLicense,\n"
+            "                                    Sm86Tick.IsChecked == true)") in refresh
     assert "mode == Mode.UpToDate" in refresh and "if (lacking.Count > 0) mode = Mode.UpdateGame;" in refresh
     assert refresh.index("case Mode.UpdateGame when lacking.Count > 0:") < refresh.index("case Mode.UpdateGame:")
-    for tick in ("void DlssChanged(", "void FsrChanged("):
+    for tick in ("void DlssChanged(", "void FsrChanged(", "void Sm86Changed("):
         body = window[window.index(tick):window.index("\n    }", window.index(tick))]
         assert "RefreshMode();" in body, tick + " no longer refreshes the Build button"
 
