@@ -129,6 +129,7 @@ SW(HOS_MESA_SUBMIT_THREAD_SET, diag, bool, "unset: set only by Hookshot's own st
 SW(HOS_MIC_LOG, diag, bool, "off", "Logs the microphone input's peaks as the game reads it.")
 SW(HOS_MKW_INTERVAL, kill, enum, "1: MKW's pacer held at a steady 60 fps", "The interval MKW's pacer is held at: 1 is 60, 2 is 30, 0 the game's own choice.")
 SW(HOS_MODS, tune, string, "the mods folder in the game's folder", "Names the folder mods are loaded from, in place of the game folder's mods.")
+SW(HOS_MOD_MERGE, kill, bool, "on: mods' GameData lists and message archives merged", "=0: the last mod's shared files served as they are, not merged.")
 SW(HOS_MOTION_DEBUG, diag, bool, "off", "Logs the motion sensors' polling in pad_sdl.c.")
 SW(HOS_MOUSE_DECAY, tune, float, "0.30", "How fast the mouse's stick deflection decays, as a share a step.")
 SW(HOS_MOUSE_INVERT_X, player, bool, "the menu's Invert mouse horizontal row", "=1 flips the mouse camera's left and right, as the menu's Invert mouse horizontal.")

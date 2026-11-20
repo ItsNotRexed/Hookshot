@@ -263,8 +263,9 @@ def build_fixture(cc, tmp, host):
     posix = (ROOT / "host/posix/win32_posix.c").read_text(encoding="utf-8")
     src = tmp / "src"
     src.mkdir(parents=True)
-    for f in ("mods.c", "prompts.c", "texts.c", "zs.c"):   # (beside a hos.h of the test's: hos_log, and what the live prompts read: none
-                                                   # here; texts.c: mods.c asks it for a path no mod and no prompt has)
+    for f in ("mods.c", "prompts.c", "texts.c", "zs.c", "mod_merge.c"):   # (beside a hos.h of the test's: hos_log, and what the live
+                                                   # prompts read: none here; texts.c: mods.c asks it for a path no mod and no prompt
+                                                   # has; mod_merge.c: the shared files two mods have, merged)
         (src / f).write_bytes((host / f).read_bytes())
     (src / "hos.h").write_text("#pragma once\n#include <stddef.h>\n#include <stdint.h>\nvoid hos_log(const char *f, ...);\n"
                                "#define HOS_WRITTEN(p, n) ((void)0)\n"
@@ -335,7 +336,7 @@ int main(int argc, char **argv) {
                     "-I", str(ROOT / "host"), "-I", str(ROOT / "host/posix"), "-I", str(ZSTD),
                     "-include", str(ROOT / "gpu/vk/compat/hookshot_env.h"),   # (texts.c is a copy: its own path to it is gone)
                     str(src / "mods.c"),
-                    str(src / "prompts.c"), str(src / "texts.c"), str(src / "zs.c"), str(ROOT / "host/restbl.c"), str(tmp / "posix.c"), str(tmp / "main.c"),
+                    str(src / "prompts.c"), str(src / "texts.c"), str(src / "zs.c"), str(src / "mod_merge.c"), str(ROOT / "host/restbl.c"), str(tmp / "posix.c"), str(tmp / "main.c"),
                     *(str(ZSTD / f) for f in ZSTD_SOURCES), "-o", str(exe)], check=True)
     return exe
 
@@ -465,7 +466,8 @@ def routing_checks(cc, tmp, zstandard, host):
     check(served == {text: "mods/seed/romfs/" + text, other: "(the game's)"}, "a mod's own texts: %s\n%s" % (served, log))
     served, log = texts_case("texts-off", off=True)
     check(served == {text: "(the game's)", other: "(the game's)"} and "HOS_TEXTS=0" in log, "HOS_TEXTS=0: %s\n%s" % (served, log))
-    n = 13
+    merge_cases(exe, tmp, text)
+    n = 15
     if zstandard:   # (Clawshot writes its table at level 19, with the frame's size: zstandard's default)
         served, content, log = case("level19", {"seed": {TABLE: zstandard.ZstdCompressor(level=19).compress(MOD_B)}})
         check(content == merged(MOD_B, OURS), "a compressed mod table: %s" % served)
@@ -475,8 +477,54 @@ def routing_checks(cc, tmp, zstandard, host):
               "a frame without its size: %s" % served)
         n += 2
     print("ok: %d cases served as they should: no mod, a mod with a table, two table versions in both open orders, "
-          "one that grows a file without, two mods, a table that cannot be merged, a font entry with room, a mod's own font, the texts' PC wording (ours, a mod's, off)%s"
+          "one that grows a file without, two mods, a table that cannot be merged, a font entry with room, a mod's own font, the texts' PC wording (ours, a mod's, off), "
+          "two mods' message archive merged onto the PC wording (and not, under HOS_MOD_MERGE=0)%s"
           % (n, ", compressed and size-less frames" if zstandard else " (no zstandard: compressed frames not tried)"))
+
+
+def merge_cases(exe, tmp, text):
+    """mods.c with host/mod_merge.c: two mods' message archive, merged onto the PC wording (texts/) against the game's, is
+    served from modcache/merge/ in the last mod's place; HOS_MOD_MERGE=0 serves the last mod's as before. The formats' own
+    cases are tests/test_mod_merge.py's, whose writers these files are made with."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
+    from test_mod_merge import T, msbt, msbt_labels, sarc, sarc_files
+    msgs = [("Label%02d" % i, T("text %d" % i)) for i in range(4)]
+    game_sarc = sarc({"Msg/A.msbt": msbt(msgs)})
+    texts_sarc = sarc({"Msg/A.msbt": msbt([(l, T("PC wording") if l == "Label01" else t) for l, t in msgs])})
+    mods = {"01-a": sarc({"Msg/A.msbt": msbt(msgs + [("NewA", T("added by A"))])}),
+            "02-b": sarc({"Msg/A.msbt": msbt([(l, T("mod B") if l == "Label02" else t) for l, t in msgs])})}
+
+    def run(name, off=False):
+        top = tmp / name
+        game = top / "game"
+        (game / "romfs" / text).parent.mkdir(parents=True)
+        (game / "romfs" / text).write_bytes(frame(game_sarc))
+        (game / "texts").mkdir()
+        (game / "texts" / text[5:].lower()).write_bytes(frame(texts_sarc))
+        for folder, data in mods.items():
+            (top / "mods" / folder / "romfs" / text).parent.mkdir(parents=True)
+            (top / "mods" / folder / "romfs" / text).write_bytes(frame(data))
+        env = dict(os.environ, TEST_GAME_EXE=str(game / "hookshot"), HOS_MODS=str(top / "mods"), TEST_ROMFS=str(game / "romfs"),
+                   TEST_ROMFS_ON="1")
+        env.pop("HOS_TEXTS", None)
+        env.pop("HOS_MOD_MERGE", None)
+        if off:
+            env["HOS_MOD_MERGE"] = "0"
+        out = subprocess.run([str(exe), text], env=env, check=True, capture_output=True, text=True, timeout=60).stdout
+        served = None
+        for line in out.splitlines():
+            if line.startswith("open "):
+                served = os.path.relpath(line[5:].partition(": ")[2].replace("\\", "/"), top).replace("\\", "/")
+        return top, served, out
+
+    top, served, log = run("merge")
+    check(served == "game/modcache/merge/" + text, "two mods' message archive, merged: %s\n%s" % (served, log))
+    labels = msbt_labels(sarc_files(unframe((top / served).read_bytes()))["Msg/A.msbt"])
+    check(labels["Label01"][1] == T("PC wording") and labels["Label02"][1] == T("mod B") and labels["NewA"][1] == T("added by A")
+          and labels["Label03"][1] == T("text 3"), "the merged archive's labels: %s" % sorted(labels))
+    check("2 mods and the PC wording merged into" in log, "the merge's log line:\n" + log)
+    _, served, log = run("merge-off", off=True)
+    check(served == "mods/02-b/romfs/" + text and "HOS_MOD_MERGE=0" in log, "HOS_MOD_MERGE=0: %s\n%s" % (served, log))
 
 
 def main():

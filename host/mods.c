@@ -26,6 +26,7 @@
 #include "hos.h"
 #include "hos_paths.h"
 #include "restbl.h"
+#include "mod_merge.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,6 +69,7 @@ typedef struct {
     int enabled, start_enabled;
     int romfs, exefs, cheats;               /* what it has */
     int files, replaced, added, overridden; /* its RomFS files; those the game has, those it has not; those a mod below takes */
+    int merged;                             /* (hookshot) its shared files merged with other mods' (host/mod_merge.c) */
     int exefs_files, exefs_built, exefs_waiting, exefs_other, exefs_bad;   /* its ExeFS patch files, by their state */
     char exefs_note[160];
     int cheat_count;                        /* cheats.c: the cheats of its file */
@@ -127,6 +129,32 @@ static char sizes_fallback[MAX_PATH]; /* no merge: the last enabled mod's own ta
 static int is_sizes(const char *key) {   /* (any version's: lower case) */
     const size_t n = strlen(key);
     return !strncmp(key, "system/resource/resourcesizetable.", 34) && n > 14 && !strcmp(key + n - 14, ".rsizetable.zs");
+}
+
+/* (hookshot) the shared files two mods may both change (the GameData list, the message archives): each mod's copy, in the
+   list's order, merged at the start (host/mod_merge.c) and served in the winner's place */
+typedef struct { char *key, *rel; int n; char **host; int *mod; } Shared;
+static Shared *shared;
+static int nshared;
+static void note_shared(const char *key, const char *host, const char *rel, int mod) {
+    Shared *s = NULL;
+    for (int i = 0; i < nshared && !s; i++)
+        if (!strcmp(shared[i].key, key)) s = &shared[i];
+    if (!s) {
+        shared = (Shared *)realloc(shared, sizeof *shared * (size_t)(nshared + 1));
+        s = &shared[nshared++];
+        *s = (Shared){_strdup(key), _strdup(rel), 0, NULL, NULL};
+    }
+    if (s->n && s->mod[s->n - 1] == mod) {   /* (the same mod's file again, in another case: its last, as put keeps) */
+        free(s->host[s->n - 1]);
+        s->host[s->n - 1] = _strdup(host);
+        return;
+    }
+    s->host = (char **)realloc(s->host, sizeof *s->host * (size_t)(s->n + 1));
+    s->mod = (int *)realloc(s->mod, sizeof *s->mod * (size_t)(s->n + 1));
+    s->host[s->n] = _strdup(host), s->mod[s->n] = mod;
+    for (char *p = s->host[s->n]; *p; p++) if (*p == '\\') *p = '/';   /* (read with fopen: hos_zs_read) */
+    s->n++;
 }
 
 /* the game file a RomFS path names: 1 with its host path */
@@ -203,6 +231,7 @@ static int index_romfs(const char *host_dir, const char *rel, int depth, int mod
             continue;   /* (not one of its files: the merged table is served in the game's) */
         }
         put(key, host, sub_rel, ((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow, is_dir, mod);
+        if (!is_dir && hos_mod_merge_kind(key)) note_shared(key, host, sub_rel, mod);
         if (is_dir) {
             files += index_romfs(host, sub_rel, depth + 1, mod);
         } else {
@@ -564,6 +593,38 @@ static void find_sizes(void) {
 
 static void mod_text(Mod *m);
 
+/* (hookshot) each shared file two enabled mods have (a message archive: one, where the build made its PC wording in texts/),
+   merged into modcache/merge/ and served in the winner's place, before fit_sizes sizes it. HOS_MOD_MERGE=0: the winner's,
+   as before */
+static void merge_shared(void) {
+    if (!nshared) return;
+    if (!hos_mod_merge_on()) {
+        hos_log("mods: HOS_MOD_MERGE=0: the shared files are not merged, the last mod's are served");
+        return;
+    }
+    int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap);   /* texts.c: the texts' PC wording */
+    for (int i = 0; i < nshared; i++) {
+        Shared *s = &shared[i];
+        char game[MAX_PATH], texts[MAX_PATH], out[MAX_PATH];
+        const int has_texts = hos_mod_merge_kind(s->key) == HOS_MERGE_MALS && hos_texts_romfs(s->key, NULL, texts, sizeof texts);
+        if ((s->n < 2 && !has_texts) || !game_file(s->rel, game, sizeof game)) continue;
+        for (char *p = game; *p; p++) if (*p == '\\') *p = '/';
+        for (char *p = texts; has_texts && *p; p++) if (*p == '\\') *p = '/';
+        if (!hos_mod_merge_file(s->rel, game, has_texts ? texts : NULL, (const char *const *)s->host, s->n, cache_dir, out, sizeof out))
+            continue;
+        Entry *e = find(s->key);
+        if (!e || e->is_dir) continue;
+        free(e->host);
+        e->host = _strdup(out);
+        FILE *f = fopen(out, "rb");
+        if (f) fseek(f, 0, SEEK_END), e->size = (uint64_t)_ftelli64(f), fclose(f);
+        for (int k = 0; k < s->n; k++) {   /* (none of them is taken by another now) */
+            mods[s->mod[k]].merged++;
+            if (k < s->n - 1) mods[s->mod[k]].overridden--;
+        }
+    }
+}
+
 /* hos_main.c, once the image is loaded (image_path: unused; ExeFS patches are applied when the game is built) */
 void hos_mods_init(const char *image_path) {
     (void)image_path;
@@ -609,6 +670,7 @@ void hos_mods_init(const char *image_path) {
     }
     for (int s = 0; s < nshipped; s++)
         if (!shipped[s].other && mods[shipped[s].mod].enabled) snprintf(sizes_fallback, sizeof sizes_fallback, "%s", shipped[s].host);
+    merge_shared();
     if (fit_sizes()) {
         /* (served in the game's table's place: hos_mods_romfs) */
     }
@@ -719,6 +781,7 @@ static void mod_text(Mod *m) {
     if (k && d[k - 1] == ' ') d[--k] = 0;
     if (!k) ADD("Nothing Hookshot uses.");
     k = 0, d = m->note;
+    if (m->merged) ADD("%d of its files %s merged with other mods' (or the PC wording). ", m->merged, m->merged == 1 ? "is" : "are");
     if (m->overridden) ADD("%d of its files are taken by a mod lower in the list. ", m->overridden);
     if (m->exefs_waiting && !m->enabled)   /* (the build leaves out the patches of a mod that is off) */
         ADD("Its ExeFS patches are not applied while it is off. ");

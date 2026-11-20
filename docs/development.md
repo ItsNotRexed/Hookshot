@@ -338,7 +338,8 @@ format, tone mapper, encoding and luminance changes reset the corresponding hist
 | `HOS_AUDIO_NO_EFFECTS=1` | The audio effects on mixes (reverbs, delay, biquad filters, Aux) are left out: the dry sound, to compare |
 | `HOS_AUDIO_NO_REVERB=1` | Only the reverbs left out |
 | `HOS_LANGUAGE=<code>` | The game's language for this run, a code from `language.txt` |
-| `HOS_TEXTS=0` | The game's own texts: the one that names the console (the ocarina's microphone hint) is not served reworded for a PC from the game folder's `texts` (`nx2/text_assets.py` makes them at build time, `host/texts.c` serves them; a mod's own text file wins either way) |
+| `HOS_TEXTS=0` | The game's own texts: the one that names the console (the ocarina's microphone hint) is not served reworded for a PC from the game folder's `texts` (`nx2/text_assets.py` makes them at build time, `host/texts.c` serves them; a mod's own text file has its changes merged onto them, below) |
+| `HOS_MOD_MERGE=0` | Mods' shared files are not merged: the last mod's GameData list and message archives are served as they are, as before the merge (`host/mod_merge.c`, below) |
 | `HOS_OUTPUT_RES=<width>x<height>`, `HOS_HANDHELD=1`, `HOS_ASPECT=<ratio>` | Over the options file: the output resolution (a size, as `output_res`), the handheld profile, a picture wider than 16:9 (2.3889 for 3440x1440) |
 | `HOS_DISPLAY_MODES=<w>x<h>,<w>x<h>,...` | The screen's display modes for this run, in place of Windows' (`gpu/vk/display_modes.h`): the Insert menu's Aspect ratio and Output resolution rows offer these sizes and the common sizes of their shapes (`display_modes.h` `common_sizes`), for checking a screen you do not have |
 | `HOS_WIDE_MAX_PX=<pixels>` | The most pixels a picture wider or narrower than 16:9 takes (`host/hos_wide_size.h`): 5120x2160's by default; 8294400 is 3840x2160's, the cap before |
@@ -1623,6 +1624,18 @@ named ones, by name, and is on; with no file the order is the folders' names'. `
 file when the game is built, for the mods whose ExeFS patches go in. Two more files are written, not edited:
 `exefs_patches.txt` (the build: the patch files it applied, which the Mods tab compares with the mods' folders) and
 `modcache/rsizetable.zs` (the game, at each start with mods: the merged resource size table).
+
+Two files many mods change are merged rather than taken whole from the last mod (`host/mod_merge.c`, called by
+`host/mods.c` before the size table is made): the GameData list (`GameData/GameDataList.<version>.byml.zs`) and the
+message archives (`Mals/<language>.Product.<version>.sarc.zs`). Each enabled mod's changes are found against the game's
+own file and applied in the list's order, a later mod winning where two change the same thing: GameData entries by
+their `Hash` (added, changed, never removed; MetaData from the last mod that changes it), messages by their label (an
+inner file that is not an MSBT is taken whole). The message archives' changes go onto the PC wording in `texts` where
+the build made one, so a mod that still carries the console's wording does not undo it; a message archive is merged for
+one mod too, for that reason. The result is written to `modcache/merge/<path>` with a list of its inputs' sizes and
+times beside it (`<file>.inputs`), and reused at the next start while they are the same. A file that does not parse is
+not merged: the last mod's is served, and the log says why. `HOS_MOD_MERGE=0` turns the merge off;
+`tests/test_mod_merge.py` checks the formats and the merge on files it makes.
 
 `HOS_CONTROL=<socket path>` turns on the control bridge: a local socket a tool or coding agent drives the running game
 through (inputs timed in frames, screenshots, waits, the Insert menu's settings, quit), with `scripts/hookshot_ctl.py`

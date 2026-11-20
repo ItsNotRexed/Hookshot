@@ -45,6 +45,13 @@ entries through `hos_mods_dir_extras`. A missing replacement falls back to the g
 opened as a replacement file. The testing-only `HOS_FS_OVERLAY` can override this selection; leave it unset when
 checking a mod's order.
 
+Two kinds of file are merged instead of replaced: the GameData list (`GameData/GameDataList.*.byml.zs`) and the
+message archives (`Mals/*.sarc.zs`). The loader takes each mod's changes against the game's own file and applies
+them all, in the mods' order: a new flag or label is added, a changed one taken, and where two mods change the same
+one the later mod wins. Messages land on the PC wording where the build has it. So build these two files from the
+game's own, never from another mod's, or that mod's entries stay on when it is turned off. `HOS_MOD_MERGE=0` serves
+the winning file as it is; [the development guide](development.md) has the details.
+
 ## Resource sizes and prompts
 
 A replacement that needs more memory must also have a suitable resource size table, or the game may reject it or
