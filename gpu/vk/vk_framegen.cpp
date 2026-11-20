@@ -119,6 +119,9 @@ struct State {
     OutSet sets[3];   // (one shown, one waiting its place on the line, one being made: the pacer never holds the game back)
     int cur = 0, next_set = 0;
     bool have_prev = false;
+    // (the sets of the last two framegen_records, the older first: framegen_made_image)
+    OutSet* before = nullptr;
+    OutSet* last = nullptr;
     int64_t last_at = 0;
     std::mutex mu;
     std::condition_variable cv;
@@ -465,6 +468,7 @@ void drop_size() {
     fg.mult = 0;
     fg.have_prev = false;
     fg.recorded = nullptr;
+    fg.before = fg.last = nullptr;
 }
 
 bool ensure_size(VkCommandBuffer cmd, uint32_t w, uint32_t h) {
@@ -507,6 +511,7 @@ bool ensure_size(VkCommandBuffer cmd, uint32_t w, uint32_t h) {
         for (Img& t : set.frame)
             if (t.image) to_general(cmd, t.image);   // (only the multiplier's frames are made: a barrier on no image crashed the driver)
     fg.have_prev = false;
+    fg.before = fg.last = nullptr;
     return true;
 }
 
@@ -1544,15 +1549,24 @@ VkImage framegen_hdr(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     return hdr.out.image;
 }
 
-VkImage framegen_made_image(uint32_t* w, uint32_t* h, int* index) {
-    if (!fg.recorded || !fg.recorded->made) return VK_NULL_HANDLE;
+VkImage framegen_made_image(uint32_t* w, uint32_t* h, int* index, int* behind) {
+    const OutSet* set = fg.recorded;
+    if (behind) *behind = 0;
+    // (hookshot) DLSS-G through NGX's D3D12 side writes a set's made frames in a submit after this recording
+    // (dlss_fg_later): read here they were the picture the set's images last held, the game's frame of three presents
+    // before. The set before's are written by now: those, and behind says they are one present back
+    if (set && dlss_fg_later()) {
+        set = fg.before;
+        if (behind) *behind = 1;
+    }
+    if (!set || !set->made) return VK_NULL_HANDLE;
     *w = fg.w, *h = fg.h;
     // (RX_VK_SHOT_MADE=all: each shot the next of the set's made frames in turn, so a run of shots has every place)
     static const bool all = [] { const char* e = getenv("RX_VK_SHOT_MADE"); return e && !strcmp(e, "all"); }();
     static int turn = 0;
-    const int k = all ? turn++ % fg.recorded->made : 0;
+    const int k = all ? turn++ % set->made : 0;
     if (index) *index = all ? k : -1;
-    return fg.recorded->frame[k].image;
+    return set->frame[k].image;
 }
 
 // (hookshot) The HUD for AMD FSR 3.1's frame interpolation (#1310, #1420). The game draws its HUD (hearts, minimap, button
@@ -1611,6 +1625,10 @@ struct HudState {
     bool told = false;
     uint64_t marked = 0;                // (presents given to FSR 3.1 with the HUD marked: its 600-present line)
 } hud;
+
+/// Whether a maker of frames asked for takes the picture before the HUD: AMD FSR 3.1's interpolation, and NVIDIA DLSS-G
+/// where its frames are made through NGX's D3D12 side (vk_dlss.h dlss_fg_hudless)
+bool hud_wanted() { return fsr3fi::frames_wanted() || dlss_fg_hudless(); }
 
 void hud_retire(Img& i) {
     if (i.image) hud.dead.push_back({texture_frame_no(), vk_retirement_value(), i});
@@ -1699,7 +1717,7 @@ bool hud_source(VkCommandBuffer cmd, int cur, uint32_t sw, uint32_t sh, int x0, 
     const bool fresh = hud.fresh;
     hud.fresh = false;
     const int k = hud.k;
-    if (!fresh || hud.failed || !hud.picture || hud.pw != sw || hud.ph != sh || !fsr3fi::frames_wanted() ||
+    if (!fresh || hud.failed || !hud.picture || hud.pw != sw || hud.ph != sh || !hud_wanted() ||
         !texture_alive(hud.gpu, hud.tex, hud.picture))   // (the picture destroyed since, or moved: nothing to copy from)
         return hud.prev = false;
     if (!hud.init) {
@@ -1755,7 +1773,7 @@ void framegen_hud_before(VkCommandBuffer cmd, Texture* picture, uint32_t level) 
     if (!picture || level || !picture->image || picture->samples != VK_SAMPLE_COUNT_1_BIT || picture->levels != 1 ||
         picture->layers != 1 || picture->type != VK_IMAGE_TYPE_2D ||
         (picture->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && picture->format != VK_FORMAT_R16G16B16A16_SFLOAT) ||
-        !framegen_on() || !fsr3fi::frames_wanted())
+        !framegen_on() || !hud_wanted())
         return;
     std::lock_guard lk(hud.mu);
     if (hud.failed) return;
@@ -1898,7 +1916,8 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
                                                                          present_native_pq.load(std::memory_order_relaxed)};
     pass(cmd, fg.copy, {{src, fg.nearest}, {fg.frames[cur].view, VK_NULL_HANDLE}}, uw, uh, &pc, sizeof pc);
     pass(cmd, fg.luma, {{fg.frames[cur].view, fg.nearest}, {fg.lumas[cur].view, VK_NULL_HANDLE}}, qw, qh);
-    // (AMD FSR 3.1's source with the HUD marked, when it is asked: read by fsr3fi_frames below)
+    // (AMD FSR 3.1's source with the HUD marked, when it is asked: read by fsr3fi_frames below; and the picture before the
+    // HUD for DLSS-G where it takes one, dlss_fg_frames below)
     hud_source(cmd, cur, sw, sh, x0, y0, uw, uh, native_pq);
     set->made = 0;
     set->shown = -1;
@@ -1954,6 +1973,7 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         fg.have_prev = true;
         fg.cur = prev;
         fg.recorded = set;
+        fg.before = fg.last, fg.last = set;
         fg.recorded_at = now;
         return true;
     }
@@ -1964,7 +1984,9 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         VkImage outs[kMaxMult];
         VkImageView views[kMaxMult];
         for (int k = 0; k < m - 1; k++) outs[k] = set->frame[k].image, views[k] = set->frame[k].view;
-        set->made = dlss_fg_frames(cmd, fg.frames[cur].image, fg.frames[cur].view, uw, uh, m - 1, outs, views, blend, sequence);
+        // (the picture before the HUD, when this present has it and DLSS-G takes it: hud_source above, dlss_fg_hudless)
+        set->made = dlss_fg_frames(cmd, fg.frames[cur].image, fg.frames[cur].view, uw, uh, m - 1, outs, views, blend, sequence,
+                                   hud.ready ? hud.hudless.image : VK_NULL_HANDLE);
     }
     FgMaker maker = set->made ? FgMaker::Dlss : FgMaker::None;
     // (hookshot) DLSS FG chosen, on a temporal Upscaler, and no picture from it for this set (the game's own menus, movies and
@@ -2033,6 +2055,7 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     fg.have_prev = true;
     fg.cur = prev;
     fg.recorded = set;
+    fg.before = fg.last, fg.last = set;
     fg.recorded_at = now;
     return true;
 }

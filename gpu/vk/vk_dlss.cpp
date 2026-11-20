@@ -623,6 +623,9 @@ struct Fg {
     bool closed = false;
     // (hookshot) its frames made through NGX's D3D12 side (vk_dlssg_d3d12.h): the Vulkan feature is never made then
     bool d3d12 = false;
+    // (read without mu, at each upscale and present: that route takes the picture before the HUD, dlss_fg_hudless; and
+    // its made frames are written by a submit after the recording they were asked in, dlss_fg_later)
+    std::atomic<bool> hudless{false}, later{false};
     // (read without mu, each present: a feature held (dlss_fg_idle), and NGX's answer a no or its feature given up after
     // three failed creations or kFgRefusalsOff refused sets in a row (dlss_fg_runs))
     std::atomic<bool> held{false}, start_failed{false};
@@ -739,6 +742,8 @@ bool fg_start(Fg& g) {
         std::string why;
         if (dlssg12::start(kProjectId, wdata.c_str(), &info, d3d12_most, why)) {
             g.d3d12 = true;
+            g.later = true;
+            g.hudless = dlssg12::hudless_wanted();
             g.most = d3d12_most;
             if (const char* cap = getenv("RX_VK_DLSS_FG_MOST"); cap && atoi(cap) >= 1 && (unsigned)atoi(cap) < g.most)
                 g.most = (unsigned)atoi(cap);
@@ -1077,8 +1082,11 @@ void dlss_fg_inputs(VkCommandBuffer cmd, const TemporalFrame& f, const float pro
     }
 }
 
+bool dlss_fg_hudless() { return fgs().hudless.load(std::memory_order_relaxed) && fg_asked(); }
+bool dlss_fg_later() { return fgs().later.load(std::memory_order_relaxed) && fg_asked(); }
+
 int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, uint32_t w, uint32_t h, int count,
-                   const VkImage* out, const VkImageView* out_views, bool blend, uint64_t sequence) {
+                   const VkImage* out, const VkImageView* out_views, bool blend, uint64_t sequence, VkImage hudless) {
     if (!fg_possible()) return skip(FG_SKIP_OFF);
     Fg& g = fgs();
     std::lock_guard lk(g.mu);
@@ -1200,7 +1208,8 @@ int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, u
     if (g.d3d12) {   // (hookshot) the set made on NGX's D3D12 side (vk_dlssg_d3d12.h), sent once this recording is submitted
         std::string why;
         // (a new feature resets the history itself: frames() sets o.reset)
-        const int n = dlssg12::frames(cmd, {color, w, h, g.depth.image, g.motion.image, g.rw, g.rh}, count, out, o, sequence, why);
+        const int n = dlssg12::frames(cmd, {color, w, h, g.depth.image, g.motion.image, g.rw, g.rh, hudless}, count, out, o,
+                                      sequence, why);
         if (n != count) {
             static int told = 0;
             if (told++ < 8) logf("vk: DLSS Frame Gen (D3D12): %s", why.c_str());
@@ -1353,8 +1362,10 @@ bool dlss_fg_runs(int) { return false; }
 int dlss_fg_most() { return 0; }
 void dlss_fg_device_extensions(std::vector<const char*>&, const std::vector<VkExtensionProperties>&) {}
 void dlss_fg_inputs(VkCommandBuffer, const TemporalFrame&, const float*, const float*, const float*, bool) {}
+bool dlss_fg_hudless() { return false; }
+bool dlss_fg_later() { return false; }
 int dlss_fg_frames(VkCommandBuffer, VkImage, VkImageView, uint32_t, uint32_t, int, const VkImage*, const VkImageView*, bool,
-                   uint64_t) {
+                   uint64_t, VkImage) {
     return 0;
 }
 void dlss_fg_idle() {}

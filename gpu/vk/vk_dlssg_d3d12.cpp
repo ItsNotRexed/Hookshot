@@ -1,6 +1,7 @@
 // (hookshot) DLSS Frame Generation through NGX's D3D12 API for the Vulkan renderer (vk_dlssg_d3d12.h). The order of one set:
 //
 //   the frame generation recording (Vulkan, dev.queue): the window's picture, depth and motion copied into the shared images
+//     (and the picture before the game's HUD, hudless_wanted: what NGX makes the frames from, the HUD kept where it is)
 //   an empty submit signalling the shared fence at v_in (its first scope: everything submitted before it)
 //   the D3D12 queue: waits for v_in, runs NGX's evaluations (one a made frame), signals v_out
 //   the copies back (Vulkan, dev.queue): wait for v_out, copy the shared outputs into the set's frames
@@ -17,6 +18,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -70,6 +72,7 @@ struct State {
     NVSDK_NGX_Handle* feature = nullptr;
     uint32_t fw = 0, fh = 0, frw = 0, frh = 0;
     Shared color, depth, motion, out[kMaxOut];
+    Shared hudless;   // (the picture before the game's HUD, as color: made when hudless_wanted())
     int outs = 0;
     // (the set frames() recorded, sent by submitted(). any_pending is read without vk_dlss.cpp's lock, each present)
     bool pending = false;
@@ -77,10 +80,18 @@ struct State {
     int pending_slot = 0, pending_count = 0;
     VkImage pending_out[kMaxOut]{};
     uint64_t sets = 0;
+    // (every 600 sets, its line: the sets given a HUD-less picture of their own, and the CPU time a set took on the
+    // replay's thread: its recording, NGX's evaluations within that, and its sending)
+    uint64_t counted = 0, with_hudless = 0;
+    int64_t record_ns = 0, ngx_ns = 0, send_ns = 0;
 };
 State& st() {
     static State s;
     return s;
+}
+
+int64_t clock_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 /// The D3D12 queue past value (a CPU wait, 5 s at most). False when it is not: nothing it may still use is reset or freed then,
@@ -181,14 +192,16 @@ bool make_shared(State& s, Shared& im, DXGI_FORMAT dx, VkFormat vk, uint32_t w, 
 }
 
 void free_images(State& s) {
-    free_shared(s.color), free_shared(s.depth), free_shared(s.motion);
+    free_shared(s.color), free_shared(s.depth), free_shared(s.motion), free_shared(s.hudless);
     for (auto& o : s.out) free_shared(o);
     s.outs = 0;
 }
 
 /// Its images at these sizes (both queues idle before any is made again)
 bool images(State& s, uint32_t w, uint32_t h, uint32_t rw, uint32_t rh, int count, std::string& why) {
-    if (s.color.res && s.color.w == w && s.color.h == h && s.depth.w == rw && s.depth.h == rh && s.outs >= count) return true;
+    if (s.color.res && s.color.w == w && s.color.h == h && s.depth.w == rw && s.depth.h == rh && s.outs >= count &&
+        (s.hudless.res != nullptr) == hudless_wanted())
+        return true;
     if (s.color.res) {
         std::lock_guard qk(dev.present_mu);
         device_wait_idle_locked();
@@ -199,6 +212,7 @@ bool images(State& s, uint32_t w, uint32_t h, uint32_t rw, uint32_t rh, int coun
     bool ok = make_shared(s, s.color, DXGI_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, w, h, why) &&
               make_shared(s, s.depth, DXGI_FORMAT_R32_FLOAT, VK_FORMAT_R32_SFLOAT, rw, rh, why) &&
               make_shared(s, s.motion, DXGI_FORMAT_R16G16_FLOAT, VK_FORMAT_R16G16_SFLOAT, rw, rh, why);
+    if (ok && hudless_wanted()) ok = make_shared(s, s.hudless, DXGI_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, w, h, why);
     for (int k = 0; ok && k < n; k++) ok = make_shared(s, s.out[k], DXGI_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, w, h, why);
     if (!ok) return free_images(s), false;
     s.outs = n;
@@ -231,7 +245,7 @@ void vk_full_barrier(VkCommandBuffer cmd) {
 /// API wrote is defined to the other. A fresh image (UNDEFINED, never shared yet) is only made GENERAL on an acquire
 enum class Hand { Acquire, Release };
 void vk_hand(VkCommandBuffer cmd, Shared* const* ims, int n, Hand hand) {
-    VkImageMemoryBarrier2 b[kMaxOut + 3];
+    VkImageMemoryBarrier2 b[kMaxOut + 4];
     uint32_t nb = 0;
     for (int i = 0; i < n; i++) {
         VkImageMemoryBarrier2& x = b[nb++];
@@ -311,6 +325,14 @@ bool start_on(State& s, const char* project_id, const wchar_t* data_path, const 
               unsigned& most, std::string& why);
 
 }  // namespace
+
+bool hudless_wanted() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_DLSS_FG_HUDLESS");
+        return !(e && *e && atoi(e) == 0);
+    }();
+    return on;
+}
 
 bool wanted(const std::wstring& game) {
     static const int env = [] {
@@ -458,6 +480,7 @@ int frames(VkCommandBuffer cmd, const Inputs& in, int count, const VkImage* out,
     State& s = st();
     if (!s.ok) return why = s.started ? "given up" : "not started", 0;
     if (count < 1 || count > kMaxOut) return why = "too many frames a set", 0;
+    const int64_t t0 = clock_ns();
     if (s.pending) {   // (a set recorded and never sent: dropped, so the lists and buffers do not run twice)
         s.pending = false;
         logf("vk: DLSS Frame Gen (D3D12): a set was recorded but not sent (dropped)");
@@ -504,12 +527,17 @@ int frames(VkCommandBuffer cmd, const Inputs& in, int count, const VkImage* out,
     const D3D12_RESOURCE_STATES read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     std::vector<D3D12_RESOURCE_BARRIER> bs;
     for (Shared* im : {&s.color, &s.depth, &s.motion}) d3d12_barrier(im->res, D3D12_RESOURCE_STATE_COMMON, read, bs);
+    if (s.hudless.res) d3d12_barrier(s.hudless.res, D3D12_RESOURCE_STATE_COMMON, read, bs);
     for (int k = 0; k < count; k++) d3d12_barrier(s.out[k].res, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, bs);
     l->ResourceBarrier((UINT)bs.size(), bs.data());
     NVSDK_NGX_D3D12_DLSSG_Eval_Params ep{};
     ep.pBackbuffer = s.color.res, ep.pDepth = s.depth.res, ep.pMVecs = s.motion.res;
+    // (the scene's colour before the HUD, the same as the backbuffer wherever there is none (nvsdk_ngx_defs_dlssg.h): NGX
+    // makes the frames from it and finds the HUD as what the backbuffer has over it. Given every set once it is given at all)
+    ep.pHudless = s.hudless.res;
     NVSDK_NGX_Parameter_SetULL(s.params, NVSDK_NGX_DLSSG_Parameter_BackbufferFrameID, frame_id);
     o.multiFrameCount = (unsigned)count;
+    const int64_t t_ngx = clock_ns();
     for (int k = 1; k <= count; k++) {
         ep.pOutputInterpFrame = s.out[k - 1].res;
         o.multiFrameIndex = (unsigned)k;
@@ -521,23 +549,27 @@ int frames(VkCommandBuffer cmd, const Inputs& in, int count, const VkImage* out,
             return why = b, 0;
         }
     }
+    s.ngx_ns += clock_ns() - t_ngx;
     for (auto& b : bs) std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
     l->ResourceBarrier((UINT)bs.size(), bs.data());
     if (FAILED(l->Close())) return why = "the D3D12 list did not close", 0;
     // the Vulkan side, in the frame generation recording: the inputs into the shared images
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);
-    Shared* ins[3] = {&s.color, &s.depth, &s.motion};
+    Shared* ins[4] = {&s.color, &s.depth, &s.motion, &s.hudless};
+    const int ni = s.hudless.res ? 4 : 3;
     Shared* fresh_outs[kMaxOut];   // (outputs never shared yet: made GENERAL and handed to D3D12 here, before its first write)
     int nf = 0;
     for (int k = 0; k < count; k++)
         if (s.out[k].fresh) fresh_outs[nf++] = &s.out[k];
     vk_full_barrier(cmd);
-    vk_hand(cmd, ins, 3, Hand::Acquire);
+    vk_hand(cmd, ins, ni, Hand::Acquire);
     vk_hand(cmd, fresh_outs, nf, Hand::Acquire);
     copy(cmd, in.color, s.color.image, in.w, in.h);
     copy(cmd, in.depth, s.depth.image, in.rw, in.rh);
     copy(cmd, in.motion, s.motion.image, in.rw, in.rh);
-    vk_hand(cmd, ins, 3, Hand::Release);
+    // (a set with no HUD-less picture of its own: the window's picture as both, no HUD found in it)
+    if (s.hudless.res) copy(cmd, in.hudless ? in.hudless : in.color, s.hudless.image, in.w, in.h);
+    vk_hand(cmd, ins, ni, Hand::Release);
     vk_hand(cmd, fresh_outs, nf, Hand::Release);
     vk_full_barrier(cmd);
     s.pending = true;
@@ -545,7 +577,17 @@ int frames(VkCommandBuffer cmd, const Inputs& in, int count, const VkImage* out,
     s.pending_slot = slot;
     s.pending_count = count;
     for (int k = 0; k < count; k++) s.pending_out[k] = out[k];
-    if (!s.sets++) logf("vk: DLSS Frame Gen (D3D12): the first set recorded (%d made frame(s))", count);
+    if (!s.sets++)
+        logf("vk: DLSS Frame Gen (D3D12): the first set recorded (%d made frame(s)%s)", count,
+             s.hudless.res ? ", the picture before the HUD given with it" : "");
+    s.with_hudless += s.hudless.res && in.hudless;
+    s.record_ns += clock_ns() - t0;
+    if (++s.counted == 600) {
+        logf("vk: DLSS Frame Gen (D3D12): of the last 600 sets %llu had the picture before the HUD; a set took %.3f ms of the "
+             "replay's CPU to record (NGX's evaluations %.3f ms of it) and %.3f ms to send",
+             (unsigned long long)s.with_hudless, (double)s.record_ns / 6e8, (double)s.ngx_ns / 6e8, (double)s.send_ns / 6e8);
+        s.counted = s.with_hudless = 0, s.record_ns = s.ngx_ns = s.send_ns = 0;
+    }
     return count;
 }
 
@@ -560,6 +602,7 @@ void submitted() {
         s.ok = false;
     };
     if (!s.ok) return drop_set("given up while the set was recorded", 0);
+    const int64_t t0 = clock_ns();
     const int slot = s.pending_slot;
     // the copies back, recorded first (their buffer free again: its last run done)
     if (s.back_done[slot]) {
@@ -617,6 +660,7 @@ void submitted() {
         }
         s.back_done[slot] = s.back_value;
     }
+    s.send_ns += clock_ns() - t0;
 }
 
 void release() {

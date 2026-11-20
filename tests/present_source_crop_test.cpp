@@ -41,7 +41,7 @@ namespace fsr3fi { bool wanted = false; bool frames_wanted() { return wanted; } 
 // (NVIDIA DLSS Frame Generation through NGX, vk_dlss.cpp: not asked for here, so the sets are the renderer's own)
 bool dlss_fg_wanted() { return false; }
 int dlss_fg_frames(VkCommandBuffer, VkImage, VkImageView, uint32_t, uint32_t, int, const VkImage*, const VkImageView*, bool,
-                   uint64_t) { return 0; }   // (asked every present at 2x and up: makes none here)
+                   uint64_t, VkImage) { return 0; }   // (asked every present at 2x and up: makes none here)
 uint64_t reflex_frame() { return 0; }   // (vk_reflex.cpp: NVIDIA Reflex not on here)
 // (who made each set's frames, for the Insert menu's Frame generation by row: the last one noted)
 enum class FgMaker { None, BuiltIn, Dlss, Fsr3, DlssPaused };
@@ -53,6 +53,8 @@ bool dlss_fg_holds() { return holds; }
 uint64_t antilag_frame() { return 0; }   // (vk_antilag.cpp: AMD Anti-Lag 2 not on here)
 // (vk_framegen.cpp hud_source: FSR 3.1's source with the HUD marked; no picture copied here, the frame as it is)
 bool hud_source(VkCommandBuffer, int, uint32_t, uint32_t, int, int, uint32_t, uint32_t) { return false; }
+// (its state: no picture before the HUD made here, so DLSS-G's sets are given none)
+struct { bool ready = false; Img hudless; } hud;
 int fsr_calls = 0, fsr_result = 1;
 bool last_native_pq = false;
 int fsr3fi_frames(VkCommandBuffer, OutSet&, int, uint32_t w, uint32_t h, uint64_t sequence, bool native_pq, const float* t,

@@ -91,9 +91,20 @@ void dlss_fg_inputs(VkCommandBuffer cmd, const TemporalFrame& f, const float pro
                     const float clip_jitter[2], bool motion);
 /// At the present (vk_framegen.cpp framegen_record): `count` frames between the last picture and this one (color, the
 /// window's, w x h RGBA8) into out[0..count). Returns count, or 0 when it did not make them (the renderer's own methods do).
-/// blend: there is a picture before this one; sequence: the present's count (one skipped makes a new history)
+/// blend: there is a picture before this one; sequence: the present's count (one skipped makes a new history).
+/// hudless: the same picture before the game's HUD, as color where there is none (w x h RGBA8), or null when this present
+/// has none; only where dlss_fg_hudless() says it is used
 int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, uint32_t w, uint32_t h, int count,
-                   const VkImage* out, const VkImageView* out_views, bool blend, uint64_t sequence);
+                   const VkImage* out, const VkImageView* out_views, bool blend, uint64_t sequence,
+                   VkImage hudless = VK_NULL_HANDLE);
+/// (hookshot) Whether DLSS-G's sets are given the picture before the game's HUD (vk_framegen.cpp makes it then, as it does
+/// for FSR 3.1): DLSS-G asked for, its frames made through NGX's D3D12 side (vk_dlssg_d3d12.h hudless_wanted), which then
+/// makes them from the scene and keeps the HUD where it is. One load: read on the replay's workers at each upscale
+bool dlss_fg_hudless();
+/// (hookshot) Whether a set's made frames are written after the recording dlss_fg_frames was given: DLSS-G asked for and
+/// made through NGX's D3D12 side, whose copies back are a submit of their own (dlss_fg_submitted). A reader in that same
+/// recording finds an older set's picture in them (RX_VK_SHOT_MADE: vk_framegen.cpp framegen_made_image)
+bool dlss_fg_later();
 /// Frame generation at Off or Auto (no fixed multiplier: dlss_fg_frames is not asked): its feature, if made, let go and its
 /// memory back, as when the Frame generation by row changes. Each such present (vk_replay.cpp); nothing to do is one load
 void dlss_fg_idle();

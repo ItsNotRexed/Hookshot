@@ -24,7 +24,9 @@ Vulkan and the FSR 3.1 backend, no GPU and no game:
   - the next present with no new copy (a menu, a movie: no gameplay upscale): the frame as it is, the HUD guessed, not last
     frame's picture;
   - the picture destroyed or moved since the copy, or not the presented picture's size: the frame as it is;
-  - a picture not in the scene's formats (a movie's RGBA8), or FSR 3.1 not asked for: nothing copied.
+  - a picture not in the scene's formats (a movie's RGBA8), or FSR 3.1 not asked for: nothing copied;
+  - NVIDIA DLSS-G asked for instead, where it takes the picture before the HUD (vk_dlss.h dlss_fg_hudless: its frames made
+    through NGX's D3D12 side): the same copy and the same HUD-less picture, which framegen_record gives it.
 
     python -I -B tests/test_fsr3fi_hud_mask.py --headers <Vulkan-Headers/include> [--cxx g++]
 """
@@ -138,6 +140,8 @@ uint64_t vk_retirement_value() { return 1; }
 uint64_t vk_timeline_completed() { return 1; }
 bool fg_on = true;
 bool framegen_on() { return fg_on; }
+bool dlss_hudless = false;   // (vk_dlss.cpp's: DLSS-G asked for, its sets given the picture before the HUD)
+bool dlss_fg_hudless() { return dlss_hudless; }
 namespace fsr3_math { struct Camera { float near_plane = 0, far_plane = 0, device_to_view_depth[4]{}, tan_half_fov_x = 0; }; }
 namespace fsr3_inputs {
 struct Frame {
@@ -359,6 +363,22 @@ int main() {
     framegen_hud_before(cmd, &picture, 0);
     fg_on = true;
     CHECK(copies.size() == n && !present(0).present);
+
+    // (DLSS-G asked for instead of FSR 3.1, and given the picture before the HUD: the picture copied after its upscale and
+    // the HUD-less picture made at the present, as for FSR 3.1; a present without a copy has none, and with neither asked
+    // nothing is copied)
+    fsr3fi::wanted = false, dlss_hudless = true;
+    const size_t p0 = passes.size();
+    framegen_hud_before(cmd, &picture, 0);
+    CHECK(copies.size() == n + 1 && copies[n].src == picture.image);
+    CHECK(hud_source(cmd, 0, 2560, 1440, 0, 0, 2560, 1440, false) && hud.ready && hud.hudless.image);
+    CHECK(passes.size() == p0 + 1 && passes[p0].views[4] == hud.hudless.view && passes[p0].views[0] == fg.frames[0].view);
+    CHECK(!hud_source(cmd, 1, 2560, 1440, 0, 0, 2560, 1440, false) && !hud.ready);
+    dlss_hudless = false;
+    n = copies.size();
+    framegen_hud_before(cmd, &picture, 0);
+    CHECK(copies.size() == n && !hud_source(cmd, 0, 2560, 1440, 0, 0, 2560, 1440, false));
+    fsr3fi::wanted = true;
     // (the HUD layer's pipelines not made: the HUD laid over as presented, FSR 3.1 given the frame as its present, for good)
     {
         Texture fresh = picture;
@@ -413,7 +433,7 @@ def main():
     a = p.parse_args()
     fg = (a.source / "gpu/vk/vk_framegen.cpp").read_text(encoding="utf-8")
     structs = between(fg, "struct Img {", "int64_t now_ns()")
-    hud = between(fg, "struct HudState {", "void hud_retire(")
+    hud = between(fg, "struct HudState {", "void hud_retire(")   # (with hud_wanted, which follows the state)
     # (the HUD layer's helpers are hud_source's: a source without them has a hud_source that does not call them, and fails
     # below for what it does, not for what it lacks)
     functions = "\n".join(block(fg, m) for m in ("void hud_retire(", "void hud_free_dead(", "bool hud_image(",

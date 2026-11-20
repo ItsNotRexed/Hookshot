@@ -35,7 +35,15 @@ struct Inputs {
     VkImage depth;       // (R32_SFLOAT, rw x rh, GENERAL)
     VkImage motion;      // (R16G16_SFLOAT, rw x rh, GENERAL)
     uint32_t rw, rh;
+    // (the picture before the game's HUD, as color where there is none (vk_framegen.cpp's hud.hudless), or null: a set
+    // without one. Only read when hudless_wanted())
+    VkImage hudless = VK_NULL_HANDLE;
 };
+/// Whether a set's HUD-less picture is given to NGX (RX_VK_DLSS_FG_HUDLESS, unset: yes): it then makes the frames from the
+/// scene without the HUD and keeps the HUD where the window's picture has it, instead of moving the HUD with the scene behind
+/// it. A set without one (Inputs::hudless null) gives the window's picture as both, so what NGX makes its frames from
+/// does not change kind from one set to the next
+bool hudless_wanted();
 /// One set of count made frames: the inputs copied into the shared images in cmd (the frame generation recording), NGX's
 /// evaluations recorded on the D3D12 side for submitted() to send, and out[] (GENERAL) written by the copies back that
 /// submitted() sends after them. Returns count, or 0 when NGX refused (why says so)
