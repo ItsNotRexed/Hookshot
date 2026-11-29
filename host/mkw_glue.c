@@ -1021,6 +1021,9 @@ static DWORD WINAPI sample_all_thread(void *p) {
     /* (hookshot) HOS_SLOW_FRAMES (host/slow_frames.c): sampled the whole run into its ring, the thread list taken again every
        5 s (threads come and go), nothing written here */
     const int ring = path == hos_slow_frames_path();
+    /* (with HOS_CHAIN: "# at <ns>" before each sample, when its thread was stopped, as host/posix/prof.c writes it: the
+       sweep's millisecond alone is too coarse for scripts/chain.py to lay a sample on its exact path) */
+    const int at = getenv("HOS_CHAIN") != NULL;
     int64_t listed_at = 0;
     for (;;) {
         if (!ring && GetFileAttributesA(go) == INVALID_FILE_ATTRIBUTES) {
@@ -1084,6 +1087,7 @@ static DWORD WINAPI sample_all_thread(void *p) {
         const long ms = (long)((sweep_ns - t0) / 1000000);
         for (int i = 0; i < nt; i++) {
             if (SuspendThread(th[i]) == (DWORD)-1) continue;
+            const int64_t at_ns = at && !ring ? hos_now_ns() : 0;
             /* (static: not in a register across the walk's second return) */
             static CONTEXT ctx;
             static char line[1024];
@@ -1099,6 +1103,7 @@ static DWORD WINAPI sample_all_thread(void *p) {
             walk_on = 0;
             line[walk_len] = 0;   /* (a faulted walk: the line ends after its last whole frame) */
             ResumeThread(th[i]);
+            if (at_ns) fprintf(out, "# at %lld\n", (long long)at_ns);   /* (never with the ring: at_ns is 0) */
             if (ring) hos_slow_sample(sweep_ns, strchr(line, ' ') + 1);
             else hos_sample_write(out, line);   /* (packed with HOS_SAMPLE_PACKED: host/profiling.c) */
         }
