@@ -393,11 +393,16 @@ static bool commit_headroom(uint64_t* free_bytes) {
 // textures only on its next pass, and a wait would not help where the presenting thread itself is short. So 128 MB is held
 // committed while there is room; the first allocation that fails gives it back (operator new's handler) and is tried again; the
 // commit rule then sees the headroom gone and the textures make room, and the reserve is held again once the headroom is back
-// above the rule's reserve. Windows only (Linux overcommits); RX_VK_COMMIT_RESERVE_MB=0 turns it off with the rule
+// above the rule's reserve. Windows only (Linux overcommits); RX_VK_COMMIT_RESERVE_MB=0 turns it off with the rule.
+// With the reserve gone, the handler it took the place of answers: mkwvk_init's new_refused (vk_main.cpp), which waits up to
+// 5 s for memory and then stops the game with the out-of-memory notice. Before, it threw std::bad_alloc at once, so from the
+// first texture frame on new_refused never ran: at the commit limit the renderer threw with no wait and no notice, and the
+// game ended with exception 0x20474343 (ItsNotRexed/Hookshot#22; tests/test_renderer_oom_reserve.py)
 namespace {
 constexpr size_t kOomReserve = 128u << 20;
 std::atomic<void*> oom_block{nullptr};
-std::atomic<int> oom_given{0};   // (times given back, for the log)
+std::atomic<int> oom_given{0};                       // (times given back, for the log)
+std::atomic<std::new_handler> oom_next{nullptr};     // (the handler before this one: new_refused; null: none, thrown)
 void oom_handler() {
 #if defined(_WIN32)
     if (void* p = oom_block.exchange(nullptr)) {
@@ -406,6 +411,7 @@ void oom_handler() {
         return;   // (operator new tries again)
     }
 #endif
+    if (const std::new_handler next = oom_next.load()) return next();   // (its wait, then out of memory; it may throw)
     throw std::bad_alloc();
 }
 }   // namespace
@@ -414,7 +420,11 @@ static void oom_reserve_tend(bool known, uint64_t commit_free, uint64_t reserve)
     static bool installed;
     static int said;
     if (!reserve) return;
-    if (!installed) installed = true, std::set_new_handler(oom_handler);
+    if (!installed) {   // (the one before is kept first, so a refusal on another thread meanwhile still reaches it)
+        installed = true;
+        if (const std::new_handler before = std::get_new_handler(); before != &oom_handler) oom_next.store(before);
+        std::set_new_handler(oom_handler);
+    }
     if (const int n = oom_given.load(); n != said) {
         said = n;
         logf("vk: commit limit reached: an allocation took the renderer's 128 MB reserve (%d so far); the textures make room", n);
