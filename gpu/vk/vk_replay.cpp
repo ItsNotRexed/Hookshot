@@ -4296,7 +4296,7 @@ struct SlowWatch {
     int64_t ms0[4];   // (hookshot: memory sync's parts and the lock wait, at the start)
     const char* what;
     explicit SlowWatch(const char* w) : what(w) {
-        std::memcpy(prof0, prof_ns, sizeof prof0);
+        for (int i = 0; i < PROF_COUNT; i++) prof0[i] = prof_ns[i];
         for (int i = 0; i < 3; i++) ms0[i] = memsync_part_ns[i].load(std::memory_order_relaxed);
         ms0[3] = memsync_lock_wait_ns.load(std::memory_order_relaxed);
     }

@@ -18,6 +18,9 @@ def main() -> int:
     watch = replay.find("~SlowWatch()")
     if note < 0 or watch < 0 or note > watch:
         raise SystemExit("FAIL: hitch_note is not defined before SlowWatch")
+    ctor = replay.find("explicit SlowWatch(")
+    if ctor < 0 or "memcpy(prof0, prof_ns" in replay[ctor:watch]:
+        raise SystemExit("FAIL: SlowWatch must snapshot prof_ns through SplitCount's sum, not copy its per-thread slots' bytes")
     body = replay[watch:replay.find("void submit_memory_work(", watch)]
     gate = body.find("ms < 15.0 || presents_now < 600")
     call = body.find("hitch_note(")
